@@ -90,7 +90,8 @@
       "cwd": "${workspaceFolder}",
       "python": "${workspaceFolder}/.venv/bin/python",
       "envFile": "${workspaceFolder}/.env",
-      "justMyCode": false
+      "justMyCode": false,
+      "args": ["--benchmark-name", "spider2_lite"]
     },
     {
       "name": "Semantic compile",
