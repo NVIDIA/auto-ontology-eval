@@ -23,7 +23,9 @@ from typing import Protocol
 
 logger = logging.getLogger(__name__)
 
-_ANSWER_PROMPTS = Path(__file__).resolve().parent / "prompts" / "answer"
+#: Under ``cognee/`` with the rest of their material, kept apart from our own
+#: code so what may not be edited is obvious from the path.
+_ANSWER_PROMPTS = Path(__file__).resolve().parent / "cognee" / "vendor" / "answer"
 
 #: Upstream's ``reader_max_tokens``. Applied the way upstream applies it, as a
 #: character budget of ``3.5 * tokens`` -- their ``len(context) // 3.5 < budget``
@@ -47,7 +49,7 @@ _CHARS_PER_TOKEN = 3.5
 #: Selecting the prompt by ability reads the benchmark's own label at inference
 #: time, which their report is explicit about (§5: outside a labelled benchmark
 #: the type "would need to be inferred from the question itself").
-_COGNEE_QA = _ANSWER_PROMPTS / "cognee"
+_COGNEE_QA = _ANSWER_PROMPTS
 
 #: The ability-keyed system prompts. ``default`` is their unrouted fallback.
 _ABILITY_FILES = "context_for_question"
@@ -97,7 +99,7 @@ def make_reader(
     from auto_ontology.utils.llm_invoke import get_llm_client
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    from .evaluator.judge import with_retry
+    from .cognee.judge import with_retry
 
     client = get_llm_client(model=model, temperature=temperature, max_tokens=max_tokens)
 

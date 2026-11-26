@@ -18,7 +18,8 @@ set -a && . ./.env && set +a
 ### 1. Build the graph
 
 ```
-.venv/bin/python -m conversation.beam_benchmark.build_graph 2 --verify --subject-agent
+.venv/bin/python -m auto_ontology_eval.ingestion.conversation_semantic \
+  beam 2 --verify --subject-agent
 ```
 
 Takes 16–30 minutes and wipes conversation 2's graph before it starts. The
@@ -35,7 +36,7 @@ another score built with the same flags.
 ```
 .venv/bin/python main.py --database-name beam --skip-migrate --skip-ingest \
   --scale 100K --conversations 2 --eval-workers 4 \
-  --retrieval agent --run-dir conversation/beam_benchmark/results-agent
+  --retrieval agent --run-dir results/beam-agent
 ```
 
 Two arms, and the difference is not a parameter of the same method:
@@ -49,8 +50,12 @@ Only `agent` uses the graph that step 1 builds, so a graph rebuild has no
 effect on a `vector` score.
 
 Output is named after the arm, so the command above writes
-`results/100K/agent_r1.jsonl` and so on. To keep a run instead of letting
-the next one of the same arm overwrite it, point `--run-dir` somewhere else --
+`results/beam/100K/agent_r1.jsonl` and so on. To keep a run instead of letting
+the next one of the same arm overwrite it, point `--run-dir` at another
+directory **under `results/`**, which is where the ignore rule is -- a run
+directory beside the code needs its own rule, and the one that used to be
+there named `results` exactly, so five variant directories were staged for
+commit without anyone noticing --
 the same flag and the same rule as the SQL arms, and the reason nothing is
 named by hand: a score filed under a label that describes a configuration it
 was not produced with is worse than no score.
@@ -114,7 +119,7 @@ Scored the way cognee scored their published **0.794**, so that a number of ours
 can be put beside it: their judge prompt
 ([`beam_rubric.py`](https://github.com/topoteretes/cognee/blob/main/cognee/eval_framework/beam/eval/metrics/beam_rubric.py)),
 their judge model (`gpt-5`), their reader prompts on the vector arm, and four
-rounds. All of it is fixed in `conversation/benchmarks.py`, not by a flag.
+rounds. All of it is fixed in `auto_ontology_eval/beam/cognee/config.py`, not by a flag.
 
 Each question carries a rubric: a list of **nuggets**, atomic self-contained
 claims the response has to satisfy. The judge sees the question, one nugget and
@@ -166,20 +171,54 @@ user/assistant turn per chunk.
 ## Layout
 
 ```
-beam_benchmark/
-  download_data.py   fetch a scale from the Hub into ../data/beam/<scale>/
-  build_graph.py     rebuild one conversation's semantic layer
-  verify_graph.py    check a stored graph's edges against their turns
-  evaluator/         cognee's rubric judge, ported
+beam/
+  run.py             the benchmark: answer, judge, pool the rounds
+  reader.py          the vector arm's reader, driven by cognee's prompts
   reference.py       cognee's answers, joined onto our rows
-  prompts/           third-party prompts, byte-for-byte (see THIRD_PARTY_NOTICES.md)
-    judge/           cognee's judge prompt
-    answer/cognee/   cognee's per-ability answer prompts
-  cognee_results/    cognee's published config, summary and answers
-  results/           run output (git-ignored)
+  cognee/            what makes our number comparable to theirs
+    judge.py         their rubric judge, ported: one model call per nugget
+    scoring.py       nuggets to question scores to ability means to the overall
+    prompts.py       loads the text below
+    vendor/          theirs, byte-for-byte (see THIRD_PARTY_NOTICES.md)
+      judge/         the judging prompt
+      answer/        the per-ability answer prompts
+      results/       their published config, summary and answers
 ```
 
-`cognee_results/` holds their config and cross-run summary copied
+`cognee/` is the instrument their 0.794 was measured with: the ported judge and
+the prompt it sends, in one place, because they are one thing and keeping them
+in separate trees only made it look like two.
+
+Nothing under `vendor/` may be edited --
+`tests/conversation/test_vendored_prompts.py` pins every file by sha256, since
+a prompt changed by accident would move our score while still looking like a
+comparison. It is a level of its own rather than loose among the modules
+because the licence applies to a directory, and a directory shared with our
+code cannot say that cleanly.
+
+Two steps live outside this directory, because neither is specific to BEAM.
+`scripts/seed/seed_beam.py` fetches the corpus into `datasets/beam/<scale>/`,
+with the other corpora's seed scripts.
+`auto_ontology_eval.ingestion.conversation_ingest` writes the turns and
+`auto_ontology_eval.ingestion.conversation_semantic` rebuilds the graph over
+them, both beside their SQL counterparts and neither specific to BEAM: a
+rebuild reads turns out of the store, and a turn is a turn whether two roles or
+forty people said it.
+
+To check a graph you already have rather than rebuild it, `--repair` reports
+the edges their own turns contradict and `--repair --apply` deletes them. That
+is about five minutes against half an hour, and a rebuild would hand back a
+different graph than the one the verdicts were read for:
+
+```
+.venv/bin/python -m auto_ontology_eval.ingestion.conversation_semantic \
+  beam 2 --repair
+```
+
+Run output lands in the repository's `results/beam/`, which is git-ignored
+along with the rest of `results/`.
+
+`cognee/vendor/results/` holds their config and cross-run summary copied
 unmodified from
 [`cognee/eval_framework/beam/report_artifacts/100k_fixed/`](https://github.com/topoteretes/cognee/tree/main/cognee/eval_framework/beam/report_artifacts/100k_fixed),
 plus `cognee_answers_conv2.json` distilled from the per-question artifacts in

@@ -54,9 +54,9 @@ from typing import Any
 
 from langchain_core.callbacks import get_usage_metadata_callback
 
-from .evaluator import ability_means, overall, score_question
-from .evaluator.scoring import mean
-from .evaluator.judge import DEFAULT_JUDGE_MODEL, make_ask
+from .cognee import ability_means, overall, score_question
+from .cognee.scoring import mean
+from .cognee.judge import DEFAULT_JUDGE_MODEL, make_ask
 from .reader import answer as read_answer
 from .reference import (
     COGNEE_OVERALL,
@@ -68,12 +68,16 @@ from .reader import cognee_system_prompts, make_reader, resolve_model
 
 logger = logging.getLogger(__name__)
 
-#: Where ``download_data.py`` puts things.
-DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "beam"
+#: The corpus name, which is also the ``datasets/`` directory and the prefix
+#: on every scope. Read by ``CORPORA`` to pick the source that parses it.
+CORPUS = "beam"
+
+#: Where ``scripts/seed/seed_beam.py`` puts things.
+DATA_DIR = Path(__file__).resolve().parents[2] / "datasets" / CORPUS
 
 #: Where runs land. Git-ignored; a results file committed by hand is a result
 #: nobody can reproduce.
-RESULTS_DIR = Path(__file__).resolve().parent / "results"
+RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "beam"
 
 #: Whose judge prompt scored a row, recorded on every row and summary so
 #: ``compare_cognee.py`` can refuse a run judged any other way.
@@ -84,20 +88,39 @@ DEFAULT_TOP_K = 5
 
 
 def scope_for(scale: str, conversation_id: str) -> str:
-    """The memory scope one conversation is ingested under."""
-    return f"beam_{scale}_{conversation_id}"
+    """The memory scope one conversation is ingested under.
+
+    Spelled by the shared ingest, so a scope written by one entry point is
+    read by the other. Every arm resolves a scope through here rather than
+    formatting its own: a reader looking in a scope the ingest did not write
+    retrieves nothing and reports it as a bad answer.
+    """
+    from auto_ontology_eval.ingestion.conversation_ingest import scope_for as shared
+
+    return shared(CORPUS, scale, conversation_id)
 
 
 def conversation_ids(scale: str) -> list[str]:
-    """Every conversation id on disk for *scale*, in numeric order."""
-    directory = DATA_DIR / scale / "conversations"
-    if not directory.is_dir():
+    """Every conversation id on disk for *scale*, in numeric order.
+
+    Listed by the source rather than globbed here, so where the files sit is
+    known in one place -- the reader's -- and not restated by every caller
+    that wants to know what was seeded.
+
+    Re-sorted numerically, which the source cannot do for us: its ids are
+    opaque strings and ``ct_lss_qa`` has no number in it, so it sorts them as
+    text and BEAM's would come back ``1, 10, 11, ... 2, 20``.
+    """
+    from auto_ontology.conversations.sources import create_source
+    from auto_ontology_eval.ingestion.conversation_ingest import CORPORA
+
+    ids = create_source(CORPORA[CORPUS], DATA_DIR / scale).get_conversations()
+    if not ids:
         raise SystemExit(
-            f"No BEAM data at {directory}. Fetch it with:\n\n"
-            f"    uv run python -m conversation.beam_benchmark.download_data "
-            f"--scale {scale}"
+            f"No BEAM data at {DATA_DIR / scale}. Fetch it with:\n\n"
+            f"    uv run python scripts/seed/seed_beam.py --scale {scale}"
         )
-    return [p.stem for p in sorted(directory.glob("*.json"), key=lambda p: int(p.stem))]
+    return sorted(ids, key=int)
 
 
 def dataset_source(scale: str) -> dict[str, Any] | None:
@@ -121,7 +144,7 @@ def load_questions(
     path = DATA_DIR / scale / "questions.csv"
     if not path.is_file():
         raise SystemExit(
-            f"No questions at {path}; run download_data.py --scale {scale}"
+            f"No questions at {path}; run scripts/seed/seed_beam.py --scale {scale}"
         )
 
     wanted = set(ids) if ids is not None else None
@@ -143,34 +166,17 @@ def ingest_scale(
     re-ingest after an ingest-side change honest -- without it, turns that no
     longer exist keep answering searches.
     """
-    from auto_ontology.conversations import Conversation, turns_from_sessions
-    from auto_ontology.conversations.ingest import run_conversation_ingest
+    from auto_ontology_eval.ingestion.conversation_ingest import ingest_corpus
 
-    targets = list(ids) if ids is not None else conversation_ids(scale)
-    total = 0
-    for position, conversation_id in enumerate(targets, start=1):
-        path = DATA_DIR / scale / "conversations" / f"{conversation_id}.json"
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        conversation = Conversation(
-            conversation_id=str(payload["conversation_id"]),
-            turns=tuple(turns_from_sessions(payload["chat"])),
-        )
-        scope = scope_for(scale, conversation_id)
-        started = time.monotonic()
-        written = run_conversation_ingest(
-            conversation, database_name=scope, reset=reset
-        )
-        total += written
-        logger.info(
-            "[%d/%d] %s: %d turns in %.1fs",
-            position,
-            len(targets),
-            scope,
-            written,
-            time.monotonic() - started,
-        )
-    logger.info("Ingested %d turn(s) across %d conversation(s)", total, len(targets))
-    return total
+    # The ids come from the scale's index rather than the source listing, so a
+    # conversation the question set never asks about is not embedded just
+    # because its file is on disk.
+    return ingest_corpus(
+        CORPUS,
+        scale,
+        ids=list(ids) if ids is not None else conversation_ids(scale),
+        reset=reset,
+    )
 
 
 def token_counts(usage: dict[str, Any]) -> dict[str, Any]:
@@ -541,7 +547,7 @@ def load_answers(
         raise SystemExit(
             f"No answers at {path}. Produce them first with:\n\n"
             f"    uv run python main.py --database-name beam --scale {scale} "
-            f"--retrieval {tag} --stage answer"
+            f"--retrieval {tag} --skip-ingest --skip-semantic"
         )
     with path.open(encoding="utf-8") as handle:
         return [json.loads(line) for line in handle if line.strip()]

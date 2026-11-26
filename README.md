@@ -29,6 +29,13 @@ A run has three stages, and `main.py` runs them in order:
 3. **Benchmark.** Run every question through two arms on
    [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym), then compare them.
 
+The conversation benchmarks run the same three stages and the same skip flags,
+built out of transcripts instead of tables: ingest writes the turns, the
+compile stage builds one conversation graph per transcript, and the benchmark
+retrieves, answers and scores against a rubric judge. The steps above describe
+the SQL material; see
+[`auto_ontology_eval/beam/README.md`](auto_ontology_eval/beam/README.md).
+
 | Arm       | Server              | What the model gets                                                             |
 | --------- | ------------------- | ------------------------------------------------------------------------------- |
 | Control   | `schema_only_sql`   | The question and a schema dump, in one prompt with no tools                     |

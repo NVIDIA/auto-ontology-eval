@@ -14,6 +14,23 @@ read from beside that database: `datasets/<benchmark>/dev/<database_name>/` when
 > Auto-Ontology is installed by `uv sync`. See
 > [Quickstart](../../README.md#quickstart) in the main README.
 
+## Conversations
+
+`conversation_ingest.py` is the transcript counterpart of `ingest.py`: the one place a
+conversation corpus becomes turns and vectors, rather than a copy of the loop
+carried by each benchmark that wants one.
+
+The steps are the SQL ones in the same order — read the source, write the rows,
+embed them. Only the read differs. SQL builds a connector from a connection
+string and asks the database to describe itself; a transcript has nothing to
+ask, so the format is named explicitly and parsed by the matching
+`auto_ontology.conversations.sources` reader. A benchmark supplies three things:
+which format, where it is, and how to name each conversation's scope.
+
+Scopes are per conversation, not per corpus. The scope is what a vector search
+filters on, so sharing one across a workspace would let a question about one
+channel be answered from another.
+
 ## Run
 
 ```bash

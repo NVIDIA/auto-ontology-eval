@@ -4,7 +4,7 @@
 
 """Cognee's BEAM judging prompt, as published.
 
-The text lives in ``../prompts/judge/cognee_judge.txt`` rather than in a string
+The text lives in ``vendor/judge/cognee_judge.txt`` rather than in a string
 literal here, so a formatter or an editor cannot quietly rewrite it: a change
 to the judge's wording moves the scores and leaves no trace of why. It is an
 upstream artifact, from ``cognee/eval_framework/beam/eval/metrics/beam_rubric.py``,
@@ -16,8 +16,11 @@ from __future__ import annotations
 from pathlib import Path
 
 #: Every judging prompt, in one place to diff if upstream revises it. The
-#: reader's prompts are in ``../prompts/answer/``.
-_JUDGE_PROMPTS = Path(__file__).resolve().parent.parent / "prompts" / "judge"
+#: reader's prompts are beside them, in ``vendor/answer/``: everything under
+#: ``vendor/`` is upstream's and byte-for-byte, while this module reading it is
+#: ours. That is the whole reason for the extra level -- the licence applies to
+#: a directory, and a directory it shares with our code cannot say so cleanly.
+_JUDGE_PROMPTS = Path(__file__).resolve().parent / "vendor" / "judge"
 
 #: Scores one rubric nugget against one response, given the question.
 #: Upstream writes the placeholders as ``str.format`` fields; they are written

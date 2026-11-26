@@ -56,7 +56,7 @@ def database_name_for(connection_string: str) -> str:
 
 
 def _ingest_catalog_with_metadata(
-    connector, benchmark_name: str | None, embed_params
+    connector, benchmark_name: str | None, embed_params, *, reset: bool = True
 ) -> None:
     """Write the catalog, enrich it, then embed the enriched Postgres rows."""
     database_name = connector.database_name
@@ -91,7 +91,11 @@ def _ingest_catalog_with_metadata(
         if not records:
             continue
         if data_vdb is None:
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
+            # Once, before the first write: a reset per chunk would delete the
+            # chunks already written. ``reset=False`` keeps what is there, which
+            # is only safe when the schema and the row text are both unchanged
+            # -- otherwise a dropped column keeps answering searches.
+            data_vdb = get_data_vdb(database_name=database_name, reset=reset)
         rows_written += data_vdb.run(records)
 
     logger.info(
@@ -100,15 +104,28 @@ def _ingest_catalog_with_metadata(
     )
 
 
-def run_ingest(connection_string: str, benchmark_name: str | None = None) -> None:
-    """Extract the source schema into Auto Ontology's store and write embeddings."""
+def run_ingest(
+    connection_string: str,
+    benchmark_name: str | None = None,
+    *,
+    reset: bool = True,
+) -> None:
+    """Extract the source schema into Auto Ontology's store and write embeddings.
+
+    *reset* clears the database's catalog vectors before reloading them, which
+    is what keeps a re-ingest from leaving rows behind for tables that no longer
+    exist. Resetting is the default for that reason; the same switch and the
+    same default as the conversation ingest.
+    """
     connector = create_connector(connection_string)
     try:
         database_name = connector.database_name
         logger.info("Starting ingest for database %r", database_name)
 
         embed_params = get_embed_params()
-        _ingest_catalog_with_metadata(connector, benchmark_name, embed_params)
+        _ingest_catalog_with_metadata(
+            connector, benchmark_name, embed_params, reset=reset
+        )
 
         # Custom analyses live in the semantic-layer collection, so they go
         # through a dedicated semantic VDB rather than the tabular one the
@@ -142,6 +159,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "(for example, bird). --dataset-name is a compatibility alias."
         ),
     )
+    parser.add_argument(
+        "--no-reset",
+        action="store_true",
+        help=(
+            "Keep the database's existing catalog vectors instead of clearing "
+            "them before re-ingest. Only safe when the schema and the row text "
+            "are both unchanged; otherwise a dropped table keeps answering "
+            "searches."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -171,7 +198,11 @@ if __name__ == "__main__":
                 len(connection_strings),
                 connection_string,
             )
-            run_ingest(connection_string, benchmark_name=args.benchmark_name)
+            run_ingest(
+                connection_string,
+                benchmark_name=args.benchmark_name,
+                reset=not args.no_reset,
+            )
 
     except KeyboardInterrupt:
         logger.info("ingestion: shutting down")

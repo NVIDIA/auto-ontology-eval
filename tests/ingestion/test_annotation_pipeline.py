@@ -54,8 +54,28 @@ class AnnotationPipelineTest(unittest.TestCase):
             main.stage_ingest("bird")
 
         self.assertEqual(ingest.run_ingest.call_count, 2)
-        ingest.run_ingest.assert_any_call("sqlite:///first.sqlite", "bird")
-        ingest.run_ingest.assert_any_call("sqlite:///second.sqlite", "bird")
+        ingest.run_ingest.assert_any_call("sqlite:///first.sqlite", "bird", reset=True)
+        ingest.run_ingest.assert_any_call("sqlite:///second.sqlite", "bird", reset=True)
+
+    def test_main_forwards_no_reset_to_each_ingest(self) -> None:
+        """Resetting is the default; --no-reset has to reach every database.
+
+        One connection string left resetting while another was asked not to
+        would clear half a multi-database benchmark, and the ingest that did
+        the clearing would report success.
+        """
+        ingest = types.ModuleType("auto_ontology_eval.ingestion.ingest")
+        ingest.run_ingest = MagicMock()
+        connection_strings = "sqlite:///first.sqlite,sqlite:///second.sqlite"
+        with (
+            patch.dict(os.environ, {"CONNECTION_STRINGS": connection_strings}),
+            patch.dict(sys.modules, {"auto_ontology_eval.ingestion.ingest": ingest}),
+        ):
+            main.stage_ingest("bird", reset=False)
+
+        self.assertEqual(ingest.run_ingest.call_count, 2)
+        for call in ingest.run_ingest.call_args_list:
+            self.assertIs(call.kwargs["reset"], False)
 
     def test_main_separates_database_from_benchmark_for_one_connection(self) -> None:
         ingest = types.ModuleType("auto_ontology_eval.ingestion.ingest")

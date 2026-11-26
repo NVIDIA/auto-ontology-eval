@@ -3,7 +3,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Download the BEAM benchmark into ``conversation/data/beam/``.
+"""Download the BEAM benchmark into ``datasets/beam/``.
 
 Source: https://huggingface.co/datasets/Mohammadta/BEAM (CC BY-SA 4.0), with
 the 10M conversations in a second repo because of their size.
@@ -30,9 +30,9 @@ downstream should have to know that.
 
 Usage
 -----
-    uv run python -m conversation.beam_benchmark.download_data
-    uv run python -m conversation.beam_benchmark.download_data --scale 1M
-    uv run python -m conversation.beam_benchmark.download_data --scale all
+    uv run python scripts/seed/seed_beam.py
+    uv run python scripts/seed/seed_beam.py --scale 1M
+    uv run python scripts/seed/seed_beam.py --scale all
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 #: Everything this writes, outside the harness that writes it.
-DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "beam"
+DATA_DIR = Path(__file__).resolve().parents[2] / "datasets" / "beam"
 
 #: The commit each repo is read at. Their ``main`` moves, and a result is only
 #: comparable to another read from the same questions.
