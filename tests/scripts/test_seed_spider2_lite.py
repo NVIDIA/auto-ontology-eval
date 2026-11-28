@@ -159,6 +159,49 @@ class SeedSpider2LiteTest(unittest.TestCase):
         self.assertEqual(columns["title"]["value_examples"], ["A", "B"])
         self.assertEqual(columns["meta"]["value_examples"], ['{"k": 1}'])
 
+    def test_metadata_types_samples_as_sqlite_stores_them(self) -> None:
+        """pandas-written upstream samples: NaN for NULL, floats for nullable ints."""
+        table_json = (
+            self.upstream / "spider2-lite/resource/databases/sqlite/f1/races.json"
+        )
+        table_json.write_text(
+            json.dumps(
+                {
+                    "table_name": "races",
+                    "column_names": ["position", "amount", "score", "label"],
+                    "column_types": ["INT(11)", "NUMERIC(10,2)", "REAL", "TEXT"],
+                    "sample_rows": [
+                        {"position": float("nan"), "amount": 3.0, "score": 4, "label": "1"},
+                        {"position": 8.0, "amount": 2.5, "score": 1.5, "label": ""},
+                    ],
+                }
+            )
+        )
+
+        self._seed(skip_databases=True)
+
+        metadata = json.loads((self.dest / "f1" / "metadata.json").read_text())
+        examples = {c["name"]: c["value_examples"] for c in metadata["races"]["columns"]}
+        self.assertEqual(examples["position"], [8])
+        self.assertIsInstance(examples["position"][0], int)
+        self.assertEqual(examples["amount"], [3, 2.5])
+        self.assertIsInstance(examples["amount"][0], int)
+        self.assertEqual(examples["score"], [4.0, 1.5])
+        self.assertIsInstance(examples["score"][0], float)
+        self.assertEqual(examples["label"], ["1", ""])
+
+    def test_sqlite_affinity_follows_sqlite_rule_order(self) -> None:
+        affinity = seed_spider2_lite._sqlite_affinity
+        self.assertEqual(affinity("BIGINT"), "INTEGER")
+        self.assertEqual(affinity("POINT"), "INTEGER")
+        self.assertEqual(affinity("NVARCHAR(40)"), "TEXT")
+        self.assertEqual(affinity("BLOB SUB_TYPE TEXT"), "TEXT")
+        self.assertEqual(affinity("BLOB"), "BLOB")
+        self.assertEqual(affinity(""), "BLOB")
+        self.assertEqual(affinity("DOUBLE PRECISION"), "REAL")
+        self.assertEqual(affinity("DECIMAL(10, 2)"), "NUMERIC")
+        self.assertEqual(affinity("DATE"), "NUMERIC")
+
     def test_metadata_leaves_out_document_sized_samples(self) -> None:
         table_json = (
             self.upstream / "spider2-lite/resource/databases/sqlite/f1/races.json"

@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import re
 import shutil
 import sqlite3
@@ -324,8 +325,39 @@ def _load_evidence(documents_dir: Path, filename: str | None) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-def _sample_value(value: Any) -> Any:
-    """Keep JSON scalars as they are; render nested values as canonical JSON."""
+def _sqlite_affinity(declared_type: Any) -> str:
+    """The column affinity SQLite derives from a declared type.
+
+    The rules of https://www.sqlite.org/datatype3.html#determination_of_column_affinity,
+    applied in their order: ``POINT`` contains ``INT`` and so is INTEGER.
+    """
+    declared = str(declared_type or "").upper()
+    if "INT" in declared:
+        return "INTEGER"
+    if any(token in declared for token in ("CHAR", "CLOB", "TEXT")):
+        return "TEXT"
+    if "BLOB" in declared or not declared.strip():
+        return "BLOB"
+    if any(token in declared for token in ("REAL", "FLOA", "DOUB")):
+        return "REAL"
+    return "NUMERIC"
+
+
+def _sample_value(value: Any, affinity: str) -> Any:
+    """*value* typed as SQLite stores it in a column of *affinity*.
+
+    Upstream samples went through pandas, so a NULL arrives as NaN and an
+    integer column holding NULLs arrives as floats (``2.0``). SQLite stores a
+    whole-valued REAL in an INTEGER or NUMERIC column as an integer, and an
+    integer in a REAL column as a float. Nested values are stored as JSON text.
+    """
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if affinity in ("INTEGER", "NUMERIC") and value.is_integer():
+            return int(value)
+    elif isinstance(value, int) and not isinstance(value, bool) and affinity == "REAL":
+        return float(value)
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, sort_keys=True)
     return value
@@ -346,6 +378,7 @@ def _table_metadata(source: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         raise ValueError("Spider2 table metadata is missing table_name")
 
     descriptions = source.get("description") or []
+    types = source.get("column_types") or []
     sample_rows = [
         row for row in source.get("sample_rows") or [] if isinstance(row, dict)
     ]
@@ -355,14 +388,14 @@ def _table_metadata(source: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         name = str(raw_column)
         raw_description = descriptions[index] if index < len(descriptions) else None
         description = str(raw_description or "").strip() or None
+        affinity = _sqlite_affinity(types[index] if index < len(types) else None)
 
         examples: list[Any] = []
         seen: set[str] = set()
         for row in sample_rows:
-            value = row.get(name)
-            if value is None:
+            rendered = _sample_value(row.get(name), affinity)
+            if rendered is None:
                 continue
-            rendered = _sample_value(value)
             if isinstance(rendered, str) and len(rendered) > MAX_SAMPLE_CHARS:
                 continue
             identity = json.dumps(rendered, ensure_ascii=False, sort_keys=True)

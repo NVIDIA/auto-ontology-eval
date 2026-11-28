@@ -49,12 +49,15 @@ corrections to its annotations live in ``inputs/annotations/<dataset>/`` instead
 that has to survive::
 
     inputs/annotations/<dataset>/custom_analyses/<database_name>.json
+    inputs/annotations/<dataset>/metadata/<database_name>.json   # metadata.json shape
     inputs/annotations/<dataset>/semantic_descriptions.csv   # one export, every database
 
-Nothing has to be configured to use them: both are found by that layout and take
-precedence over the dataset's own copies. Each is picked up by the stage that can
-use it. The analyses go in during ingest, which is where analyses always come from
-(see :func:`custom_analyses_json_path`). The descriptions have to wait for the
+Nothing has to be configured to use them: all three are found by that layout and
+take precedence over the dataset's own copies. Each is picked up by the stage that
+can use it. The analyses go in during ingest, which is where analyses always come
+from (see :func:`custom_analyses_json_path`), and so do the metadata corrections,
+laid over the dataset's ``metadata.json`` (see :func:`merge_metadata`). The
+descriptions have to wait for the
 semantic compile, since half of them belong to ColumnAttribute nodes that do not
 exist until it runs, so the compile applies them automatically::
 
@@ -79,7 +82,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ontology_sql_eval.paths import ANNOTATIONS_DIR as ANNOTATIONS_SUBDIR
 from ontology_sql_eval.paths import DATASETS_DIR, REPO_ROOT
@@ -177,6 +180,36 @@ def custom_analyses_json_path(
     return _annotations_file_path(
         f"custom_analyses/{database_name}.json", benchmark_name
     ) or _dataset_file_path("custom_analyses.json", database_name, benchmark_name)
+
+
+def metadata_overlay_json_path(
+    database_name: str, benchmark_name: str | None = None
+) -> Path | None:
+    """Resolve our metadata corrections for *database_name*, or ``None``.
+
+    ``inputs/annotations/<dataset>/metadata/<database_name>.json``, in the
+    ``metadata.json`` shape; :func:`merge_metadata` lays it over the dataset's own.
+    """
+    return _annotations_file_path(f"metadata/{database_name}.json", benchmark_name)
+
+
+def merge_metadata(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """*base* with *overlay*'s non-empty table and column fields laid over it.
+
+    Columns are matched by name; a table or column only in *overlay* is added.
+    """
+    merged = {table: dict(meta) for table, meta in base.items()}
+    for table, meta in overlay.items():
+        target = merged.setdefault(table, {})
+        if meta.get("description"):
+            target["description"] = meta["description"]
+        columns = {col["name"]: dict(col) for col in target.get("columns") or []}
+        for col in meta.get("columns") or []:
+            entry = columns.setdefault(col["name"], {"name": col["name"]})
+            entry.update({key: value for key, value in col.items() if value})
+        if columns:
+            target["columns"] = list(columns.values())
+    return merged
 
 
 def resolve_metadata_column(
@@ -283,9 +316,11 @@ def apply_metadata(database_name: str, benchmark_name: str | None = None) -> Non
     are left untouched.
     """
     from auto_ontology.dal.datasources import apply_metadata_batch
+    from auto_ontology.utils.sample_values import dump_sample_values
 
     metadata_path = metadata_json_path(database_name, benchmark_name)
-    if metadata_path is None:
+    overlay_path = metadata_overlay_json_path(database_name, benchmark_name)
+    if metadata_path is None and overlay_path is None:
         logger.info(
             "No metadata.json for %r under %s — skipping enrichment.",
             database_name,
@@ -293,8 +328,14 @@ def apply_metadata(database_name: str, benchmark_name: str | None = None) -> Non
         )
         return
 
-    with metadata_path.open() as f:
-        raw = json.load(f)
+    raw: dict[str, Any] = {}
+    if metadata_path is not None:
+        with metadata_path.open() as f:
+            raw = json.load(f)
+    if overlay_path is not None:
+        with overlay_path.open() as f:
+            raw = merge_metadata(raw, json.load(f))
+        logger.info("Applying metadata corrections from %s", overlay_path)
 
     catalog_columns = _catalog_columns(database_name)
     table_rows: list[dict[str, str]] = []
@@ -315,13 +356,11 @@ def apply_metadata(database_name: str, benchmark_name: str | None = None) -> Non
         for col in table_meta.get("columns", []) or []:
             col_desc = col.get("description")
             value_examples = col.get("value_examples")
-            # Column.sample_values is stored as a JSON string, matching
-            # auto_ontology.dal.datasources.store_column_sample_values (profiling's own
-            # writer) and auto_ontology.utils.sample_values.parse_sample_values (the
-            # shared reader, which accepts either a JSON string or a list).
+            # Values keep their JSON types (2 stays a number): readers render
+            # them to text only when they build a prompt.
             sample_values: str | None = (
-                json.dumps([str(v) for v in value_examples])
-                if isinstance(value_examples, list) and value_examples
+                dump_sample_values(value_examples)
+                if isinstance(value_examples, list)
                 else None
             )
             if not col_desc and sample_values is None:

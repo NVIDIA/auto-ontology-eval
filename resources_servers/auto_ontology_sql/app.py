@@ -32,6 +32,7 @@ Three couplings with Auto Ontology this module must respect:
 from __future__ import annotations
 
 import asyncio
+import csv
 import logging
 import os
 from urllib.parse import urlparse
@@ -39,7 +40,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from dotenv import load_dotenv
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Must precede Auto Ontology imports: it resolves endpoints and constructs an LLM
 # client while its modules are being imported.
@@ -149,6 +150,26 @@ _SUPPORTS_SQL_EXAMPLES = "sql_examples" in getattr(
 _SUPPORTS_VALUE_ANCHORS = "value_anchors" in getattr(
     TextToSQLPayload, "__annotations__", {}
 )
+_SUPPORTS_SQL_CONVENTIONS = "sql_conventions" in getattr(
+    TextToSQLPayload, "__annotations__", {}
+)
+
+# Datasets whose grader ignores extra predicted columns. Spider2-lite matches
+# each gold column against some predicted column, so leaving a column out is
+# fatal and adding one is not; this arm sends shorten_answer=False for them.
+# The control's prompt is the fixed baseline and is not changed to match, so
+# the delta on these datasets includes this difference.
+FULL_PROJECTION_DATASETS = frozenset({"spider2_lite"})
+
+# Datasets that get Auto Ontology's SQL conventions block unless the config
+# sets sql_conventions explicitly. As with FULL_PROJECTION_DATASETS, the
+# control arm gets no equivalent, so a delta on these datasets includes it.
+SQL_CONVENTIONS_DATASETS = frozenset({"spider2_lite"})
+
+
+class CustomPromptSpec(BaseModel):
+    file: str
+    questions_csv: Optional[str] = None
 
 
 class AutoOntologySqlResourcesServerConfig(BaseResourcesServerConfig):
@@ -171,6 +192,30 @@ class AutoOntologySqlResourcesServerConfig(BaseResourcesServerConfig):
     sql_examples_k: int = 5
     sql_examples_min_score: float = 0.0
     value_anchors_csv: Optional[str] = None
+
+    # Auto Ontology's SQL conventions block (inclusive ranges, NULL groups, ties,
+    # rounding, derived tables, unparsable dates). Unset means on for
+    # SQL_CONVENTIONS_DATASETS and off elsewhere; true/false applies to every
+    # dataset. The control arm gets no equivalent, so a run that has it says so.
+    sql_conventions: Optional[bool] = None
+
+    # A text file, relative to the repo root, sent as Auto Ontology's
+    # custom_prompts on every question; it lands in the system prompt under
+    # ORGANIZATION INSTRUCTIONS. Off by default for the same reason as the
+    # extra prompts above: the control arm gets no equivalent.
+    custom_prompts_file: Optional[str] = None
+    # Limits custom_prompts_file to the questions this CSV marks
+    # ambiguous=true (columns question_id, ambiguous, reason; written by
+    # scripts/classify_ambiguous_questions.py). Unset sends it to every question.
+    custom_prompts_questions_csv: Optional[str] = None
+    # More prompts, each with its own optional question CSV. A question gets
+    # custom_prompts_file first, then every entry here that applies to it, in
+    # list order, separated by a blank line.
+    custom_prompts: List[CustomPromptSpec] = Field(default_factory=list)
+    # Skills the ReAct agent may load on demand with its load_skill tool, as
+    # TEXT_TO_SQL_REACT_SKILLS takes them (comma-separated, e.g.
+    # "interpretations"). Unset leaves that variable as the environment has it.
+    react_skills: Optional[str] = None
 
 
 class AutoOntologySqlVerifyRequest(BaseVerifyRequest):
@@ -229,6 +274,8 @@ class AutoOntologySqlVerifyResponse(BaseVerifyResponse):
     # "with extra prompts" while having had none.
     sql_examples_used: int = 0
     value_anchors_used: int = 0
+    custom_prompts_used: bool = False
+    custom_prompts_applied: List[str] = Field(default_factory=list)
     # Auto Ontology's own LLM usage for this question, as Gym captured it. None
     # rather than 0 when nothing was captured (observability off), so a run
     # without capture reports no token metrics instead of a mean of zero.
@@ -306,16 +353,97 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
                 self._root / self.config.value_anchors_csv
             )
 
+        if self.config.sql_conventions and not _SUPPORTS_SQL_CONVENTIONS:
+            raise RuntimeError(
+                "sql_conventions is set but this Auto Ontology build takes no "
+                "'sql_conventions' payload field; the block would be dropped."
+            )
+        if self.config.sql_conventions is None and not _SUPPORTS_SQL_CONVENTIONS:
+            logger.warning(
+                "This Auto Ontology build takes no 'sql_conventions' payload field; "
+                "%s will run without the SQL conventions block.",
+                sorted(SQL_CONVENTIONS_DATASETS),
+            )
+
+        if (
+            self.config.custom_prompts_questions_csv
+            and not self.config.custom_prompts_file
+        ):
+            raise RuntimeError(
+                "custom_prompts_questions_csv is set without custom_prompts_file"
+            )
+        specs = list(self.config.custom_prompts)
+        if self.config.custom_prompts_file:
+            specs.insert(
+                0,
+                CustomPromptSpec(
+                    file=self.config.custom_prompts_file,
+                    questions_csv=self.config.custom_prompts_questions_csv,
+                ),
+            )
+        if self.config.react_skills is not None:
+            os.environ["TEXT_TO_SQL_REACT_SKILLS"] = self.config.react_skills
+        # (file, text, question ids); None question ids means every question.
+        self._custom_prompts: List[tuple[str, str, Optional[set]]] = [
+            self._load_custom_prompt(spec) for spec in specs
+        ]
+
         logger.info(
             "Extra prompts: sql_examples=%s (k=%d, min_score=%.2f, %d questions "
-            "keyed) value_anchors=%s (%d questions keyed)",
+            "keyed) value_anchors=%s (%d questions keyed) sql_conventions=%s "
+            "custom_prompts=%s react_skills=%s",
             self.config.sql_examples_csv or "off",
             self.config.sql_examples_k,
             self.config.sql_examples_min_score,
             len(self._sql_examples),
             self.config.value_anchors_csv or "off",
             len(self._value_anchors),
+            (
+                f"default (on for {sorted(SQL_CONVENTIONS_DATASETS)})"
+                if self.config.sql_conventions is None
+                else ("on" if self.config.sql_conventions else "off")
+            ),
+            "; ".join(
+                f"{file} ({len(text)} chars; "
+                + (
+                    "every question"
+                    if questions is None
+                    else f"{len(questions)} questions from {spec.questions_csv}"
+                )
+                + ")"
+                for (file, text, questions), spec in zip(self._custom_prompts, specs)
+            )
+            or "off",
+            os.environ.get("TEXT_TO_SQL_REACT_SKILLS") or "off",
         )
+
+    def _load_custom_prompt(
+        self, spec: CustomPromptSpec
+    ) -> tuple[str, str, Optional[set]]:
+        text = (self._root / spec.file).read_text().strip()
+        if not text:
+            raise RuntimeError(f"custom prompt file {spec.file!r} is empty")
+        if not spec.questions_csv:
+            return spec.file, text, None
+        with (self._root / spec.questions_csv).open() as f:
+            questions = {
+                row["question_id"].strip()
+                for row in csv.DictReader(f)
+                if (row.get("ambiguous") or "").strip().lower() == "true"
+            }
+        return spec.file, text, questions
+
+    def _custom_prompts_for(self, question_id: str) -> List[tuple[str, str]]:
+        return [
+            (file, text)
+            for file, text, questions in self._custom_prompts
+            if questions is None or question_id in questions
+        ]
+
+    def _sql_conventions(self, dataset: str) -> bool:
+        if self.config.sql_conventions is None:
+            return dataset in SQL_CONVENTIONS_DATASETS
+        return self.config.sql_conventions
 
     def _executor(self, dataset: str) -> Any:
         if dataset in self._executors:
@@ -363,7 +491,7 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
         )
 
     def _run_agent(
-        self, question: str, evidence: str, db_id: str, question_id: str
+        self, question: str, evidence: str, db_id: str, question_id: str, dataset: str
     ) -> Dict[str, Any]:
         """Drive Auto Ontology's graph to completion. Blocking; call on a worker thread."""
         connector = self._connectors.get(db_id)
@@ -372,6 +500,7 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
                 f"no Auto Ontology connector for db_id {db_id!r}; have {sorted(self._connectors)}"
             )
 
+        custom_prompts = self._custom_prompts_for(question_id)
         payload: Dict[str, Any] = {
             "question": question,
             # Pins the intent to CALCULATION. Every BIRD question is answered by
@@ -382,23 +511,25 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
             "semantic_retriever": self._semantic_retriever,
             "connectors": [connector],
             "path_state": {},
-            "custom_prompts": "",
+            "custom_prompts": "\n\n".join(text for _, text in custom_prompts),
             "acronyms": [],
             # Appends "Return exactly the requested output fields and NO others"
             # to Auto Ontology's projection rules. Not cosmetic: extra columns break the
             # set(gold) == set(pred) comparison outright, so omitting this scores
             # Auto Ontology with a handicap the legacy harness no longer carries.
             #
-            # Set unconditionally, as the single-arm harness this arm replaced
-            # did. TextToSQLPayload is a TypedDict, so on an Auto Ontology revision that
+            # Off for FULL_PROJECTION_DATASETS, whose grader ignores extra
+            # columns. The control arm's prompt is not changed to match.
+            # TextToSQLPayload is a TypedDict, so on an Auto Ontology revision that
             # predates the parameter this is an inert extra key rather than an
             # error -- it simply has no effect.
-            "shorten_answer": True,
+            "shorten_answer": dataset not in FULL_PROJECTION_DATASETS,
             # Enables the validate_sql_values node, which checks filter literals
             # against the database before the SQL is accepted. Costly -- it is the
             # single largest contributor to wall clock -- but the legacy harness
             # runs with it, so omitting it makes the two arms incomparable.
             "validate_sql_values": True,
+            "sql_conventions": self._sql_conventions(dataset),
         }
         if _SUPPORTS_EVIDENCE:
             payload["evidence"] = evidence
@@ -437,6 +568,8 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
             "error": error,
             "sql_examples_used": len(examples or []),
             "value_anchors_used": len(anchors or []),
+            "custom_prompts_used": bool(custom_prompts),
+            "custom_prompts_applied": [file for file, _ in custom_prompts],
         }
 
     async def verify(
@@ -485,6 +618,7 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
                     body.evidence,
                     body.db_id,
                     "" if body.id is None else str(body.id),
+                    body.dataset,
                 )
         except Exception as exc:
             logger.exception(
@@ -509,6 +643,8 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
         # pre-agent error path above correctly leaves both at zero.
         carried["sql_examples_used"] = result["sql_examples_used"]
         carried["value_anchors_used"] = result["value_anchors_used"]
+        carried["custom_prompts_used"] = result["custom_prompts_used"]
+        carried["custom_prompts_applied"] = result["custom_prompts_applied"]
 
         # Auto Ontology treats "cannot build a query" as a normal terminal state, not an
         # error, so an exhausted-retry rate limit arrives here as empty SQL with
