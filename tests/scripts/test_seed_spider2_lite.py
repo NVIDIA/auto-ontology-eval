@@ -171,7 +171,12 @@ class SeedSpider2LiteTest(unittest.TestCase):
                     "column_names": ["position", "amount", "score", "label"],
                     "column_types": ["INT(11)", "NUMERIC(10,2)", "REAL", "TEXT"],
                     "sample_rows": [
-                        {"position": float("nan"), "amount": 3.0, "score": 4, "label": "1"},
+                        {
+                            "position": float("nan"),
+                            "amount": 3.0,
+                            "score": 4,
+                            "label": "1",
+                        },
                         {"position": 8.0, "amount": 2.5, "score": 1.5, "label": ""},
                     ],
                 }
@@ -181,7 +186,9 @@ class SeedSpider2LiteTest(unittest.TestCase):
         self._seed(skip_databases=True)
 
         metadata = json.loads((self.dest / "f1" / "metadata.json").read_text())
-        examples = {c["name"]: c["value_examples"] for c in metadata["races"]["columns"]}
+        examples = {
+            c["name"]: c["value_examples"] for c in metadata["races"]["columns"]
+        }
         self.assertEqual(examples["position"], [8])
         self.assertIsInstance(examples["position"][0], int)
         self.assertEqual(examples["amount"], [3, 2.5])

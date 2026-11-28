@@ -13,7 +13,11 @@ dependencies = [
     # pandas, fastapi, ...) come in through this package. Do not redeclare them
     # here: a second copy drifts out of sync with what Auto Ontology is tested
     # against. List only what this project needs on top of it.
-    "auto-ontology-server @ git+https://github.com/NVIDIA/auto-ontology.git@7bc79c0db034b892d94c264f91c7f9ac4708ce6f",
+    # Auto Ontology's react-sql-conventions merged with main 086b25ec: main's
+    # ReAct agent and NVIDIA/auto-ontology#543 (the openai version nemo-gym
+    # pins), plus the SQL conventions block, ReAct skills and FK resolution
+    # this branch's runs use.
+    "auto-ontology-server @ git+https://github.com/NVIDIA/auto-ontology.git@a0929ce338d17953e5b695e7bf51cb082c18da0e",
     # Imported directly by bird_interact/bird_interact_http.py. Also reachable
     # transitively through Auto Ontology, but not as part of its contract.
     "sqlglot>=30.12.0",
@@ -23,7 +27,9 @@ dependencies = [
     "huggingface-hub>=1.28.0",
     # Charts in scripts/bird_interact/analyze_bird_interact.py
     "matplotlib>=3.11.1",
-    "nemo-gym==0.7.0",
+    # NeMo Gym's main: the Auto Ontology Agent Server needs its agent sessions and sandbox library, which no release
+    # has yet (0.7.0 predates them). Move to the next release once it is out.
+    "nemo-gym @ git+https://github.com/NVIDIA-NeMo/Gym.git@5d6429f5b1362af47954d8cf72f03cbe443ff941",
 ]
 
 [dependency-groups]

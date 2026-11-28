@@ -34,24 +34,35 @@ from pathlib import Path
 import pandas as pd
 
 
-def compare_multi_pandas_table(pred: pd.DataFrame, multi_gold, multi_condition_cols=None, multi_ignore_order=False) -> int:
+def compare_multi_pandas_table(
+    pred: pd.DataFrame, multi_gold, multi_condition_cols=None, multi_ignore_order=False
+) -> int:
     if not multi_gold:
         return 0
 
     if multi_condition_cols in (None, [], [[]], [None]):
         multi_condition_cols = [[] for _ in range(len(multi_gold))]
-    elif len(multi_gold) > 1 and not all(isinstance(sublist, list) for sublist in multi_condition_cols):
+    elif len(multi_gold) > 1 and not all(
+        isinstance(sublist, list) for sublist in multi_condition_cols
+    ):
         multi_condition_cols = [multi_condition_cols for _ in range(len(multi_gold))]
 
     multi_ignore_order = [multi_ignore_order for _ in range(len(multi_gold))]
 
     for i, gold in enumerate(multi_gold):
-        if compare_pandas_table(pred, gold, multi_condition_cols[i], multi_ignore_order[i]):
+        if compare_pandas_table(
+            pred, gold, multi_condition_cols[i], multi_ignore_order[i]
+        ):
             return 1
     return 0
 
 
-def compare_pandas_table(pred: pd.DataFrame, gold: pd.DataFrame, condition_cols=None, ignore_order: bool = False) -> int:
+def compare_pandas_table(
+    pred: pd.DataFrame,
+    gold: pd.DataFrame,
+    condition_cols=None,
+    ignore_order: bool = False,
+) -> int:
     tolerance = 1e-2
 
     def normalize(value):
@@ -64,8 +75,12 @@ def compare_pandas_table(pred: pd.DataFrame, gold: pd.DataFrame, condition_cols=
         v2 = [normalize(x) for x in v2]
 
         if ignore_order_:
-            v1 = sorted(v1, key=lambda x: (x is None, str(x), isinstance(x, (int, float))))
-            v2 = sorted(v2, key=lambda x: (x is None, str(x), isinstance(x, (int, float))))
+            v1 = sorted(
+                v1, key=lambda x: (x is None, str(x), isinstance(x, (int, float)))
+            )
+            v2 = sorted(
+                v2, key=lambda x: (x is None, str(x), isinstance(x, (int, float)))
+            )
 
         if len(v1) != len(v2):
             return False
@@ -93,7 +108,10 @@ def compare_pandas_table(pred: pd.DataFrame, gold: pd.DataFrame, condition_cols=
     score = 1
 
     for gold_vector in t_gold_list:
-        if not any(vectors_match(gold_vector, pred_vector, ignore_order_=ignore_order) for pred_vector in t_pred_list):
+        if not any(
+            vectors_match(gold_vector, pred_vector, ignore_order_=ignore_order)
+            for pred_vector in t_pred_list
+        ):
             score = 0
             break
 
@@ -108,7 +126,9 @@ def prediction_frame(db_path: Path, query: str) -> pd.DataFrame:
         memory_conn = sqlite3.connect(":memory:")
         conn.backup(memory_conn)
         try:
-            for i, chunk in enumerate(pd.read_sql_query(query, memory_conn, chunksize=500)):
+            for i, chunk in enumerate(
+                pd.read_sql_query(query, memory_conn, chunksize=500)
+            ):
                 mode = "a" if i > 0 else "w"
                 header = i == 0
                 chunk.to_csv(out, mode=mode, header=header, index=False)
@@ -130,8 +150,12 @@ def score_sqlite(
     try:
         pred_pd = prediction_frame(db_path, query)
         if single:
-            return compare_pandas_table(pred_pd, pd.read_csv(gold_paths[0]), condition_cols, ignore_order)
+            return compare_pandas_table(
+                pred_pd, pd.read_csv(gold_paths[0]), condition_cols, ignore_order
+            )
         gold_pds = [pd.read_csv(path) for path in gold_paths]
-        return compare_multi_pandas_table(pred_pd, gold_pds, condition_cols, ignore_order)
+        return compare_multi_pandas_table(
+            pred_pd, gold_pds, condition_cols, ignore_order
+        )
     except Exception:
         return 0
