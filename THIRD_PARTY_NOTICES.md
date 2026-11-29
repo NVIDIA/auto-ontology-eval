@@ -78,24 +78,33 @@ implementation is checked against. The file carries the upstream copyright and
 license identifier in its header, followed by the NVIDIA copyright block covering
 NVIDIA's modifications.
 
-### 3. Cognee BEAM evaluation prompts and published results
+### 3. BEAM benchmark judging prompts
 
 | | |
 |---|---|
-| **Location in this repo** | `auto_ontology_eval/beam/cognee/vendor/` |
-| **Upstream project** | Cognee — https://github.com/topoteretes/cognee |
-| **Copyright holder** | Copyright 2024 Topoteretes UG |
-| **License** | Apache-2.0 |
+| **Location in this repo** | `auto_ontology_eval/beam/prompts.py` |
+| **Upstream project** | BEAM — https://github.com/mohammadtavakoli78/BEAM |
+| **Copyright holder** | Copyright (c) 2025 Mohammad Tavakoli |
+| **License** | MIT |
 
-Cognee's BEAM rubric judge (`cognee/eval_framework/beam/eval/metrics/beam_rubric.py`),
-its per-ability answer prompts (`cognee/eval_framework/beam/report_artifacts/qa_prompts/`
-and `cognee/infrastructure/llm/prompts/context_for_question.txt`), and its
-published 100K results
-([`report_artifacts/100k_fixed/`](https://github.com/topoteretes/cognee/tree/main/cognee/eval_framework/beam/report_artifacts/100k_fixed)),
-used to compare against cognee's reported scores. The prompts, config and
-cross-run summary are unmodified; `cognee_answers_conv2.json` is a modified
-extract of the per-question artifacts, produced by
-`tools/extract_cognee_answers.py`.
+The benchmark's own judging prompts, copied byte-for-byte so scores stay
+comparable with the paper's published table: `JUDGE` from
+`src/prompts.py::unified_llm_judge_base_prompt`, and `EQUIVALENCE_SYSTEM` /
+`EQUIVALENCE_USER` from `src/evaluation/compute_metrics.py::llm_equivalence`.
+The equivalence user template is the evaluated f-string rather than its source
+text, since upstream's `\n` inside a plain f-string is a line break.
+
+The whole file is theirs — three string literals and no code — so it carries
+their copyright and MIT header rather than NVIDIA's. Our substitution helpers
+are in `auto_ontology_eval/beam/judge.py` instead, so that no file mixes the
+two licences.
+
+The vendored text is used exactly as published: the only substitutions are
+upstream's own placeholders, the literals in `prompts.py` remain byte-for-byte
+theirs, and the test suite pins their sha256.
+
+BEAM's RAG answer prompt is deliberately not vendored: this repository does not
+re-run their retrieval baseline, because they published it themselves.
 
 ### Note on the BEAM dataset
 
@@ -169,7 +178,7 @@ copyrights:
 
 - SQL Server Samples (`datasets/wideworldimporters/`) — Copyright (c) Microsoft Corporation
 - BEAVER (`tests/gym/beaver_reference.py`) — Copyright (c) 2024 MIT Data Systems Group
-- BEAM (`auto_ontology_eval/beam/cognee/vendor/`) — Copyright (c) 2025 Mohammad Tavakoli
+- BEAM (`auto_ontology_eval/beam/prompts.py`) — Copyright (c) 2025 Mohammad Tavakoli
 
 ---
 
@@ -208,8 +217,6 @@ Full text: https://www.apache.org/licenses/LICENSE-2.0
 
 Applies to: snowflake-connector-python, databricks-sql-connector, pyheavydb,
 hvac, importlib-metadata.
-
-Also applies to the included Cognee content above (Copyright 2024 Topoteretes UG).
 
 ---
 

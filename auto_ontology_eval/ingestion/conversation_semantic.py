@@ -35,8 +35,11 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from auto_ontology_eval.ingestion.conversation_ingest import (
@@ -50,13 +53,48 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("conversation_semantic")
 
-__all__ = ["run_conversation_semantic"]
+__all__ = [
+    "GRAPHS_DIR",
+    "provenance_path",
+    "read_provenance",
+    "run_conversation_semantic",
+]
 
-#: Turns per extraction call, as a character budget. Cognee chunks one turn at
-#: a time, so ``--per-turn`` reproduces their granularity; the default packs
-#: turns up to the library's window instead.
+#: Turns per extraction call, as a character budget. ``--per-turn`` extracts
+#: one turn at a time, which is the grain a chunk-per-turn memory system
+#: works at; the default packs turns up to the library's window instead.
 _PER_TURN_CHARS = 1
 _WINDOW_CHARS = 12000
+
+#: Where each scope's build settings are recorded, one file per scope.
+#:
+#: Written because a graph in the database says what it contains and nothing
+#: about how it got there. Four settings change what lands in it -- verify,
+#: subject_agent, relate and the window size -- and none of them were
+#: recoverable afterwards. Answering "was that run built with verify?" meant
+#: reading old chat logs, getting it wrong, and comparing two numbers produced
+#: by graphs built differently without knowing it.
+GRAPHS_DIR = Path(__file__).resolve().parents[2] / "results" / "graphs"
+
+
+def provenance_path(database_name: str, graphs_dir: Path = GRAPHS_DIR) -> Path:
+    """Where *database_name*'s build settings are recorded."""
+    return graphs_dir / f"{database_name}.json"
+
+
+def read_provenance(
+    database_name: str, graphs_dir: Path = GRAPHS_DIR
+) -> dict[str, object] | None:
+    """How *database_name*'s graph was built, or ``None`` if unrecorded.
+
+    ``None`` rather than an empty dict: a graph built before this existed is
+    genuinely unknown, and a reader has to be able to tell that from one built
+    with every setting off.
+    """
+    path = provenance_path(database_name, graphs_dir)
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
 
 
 def run_conversation_semantic(
@@ -79,9 +117,22 @@ def run_conversation_semantic(
         raise SystemExit(f"Unknown corpus {corpus!r}. Known: {known}.")
 
     database_name = scope_for(corpus, revision, conversation_id)
+    window_chars = _PER_TURN_CHARS if per_turn else _WINDOW_CHARS
+
+    # Resolved here rather than left to the library, which would read the
+    # feature flag itself. Same decision either way, but this way the value
+    # that is recorded is the value that ran: a provenance line reading
+    # ``verify: null`` would answer the question it exists to answer with
+    # "whatever the configuration row said at the time", which is nothing.
+    if verify is None:
+        from auto_ontology.infra.feature_flags import is_conversation_verify_enabled
+
+        verify = is_conversation_verify_enabled()
+        logger.info("Verification is %s by configuration.", "on" if verify else "off")
+
     _wipe(database_name=database_name)
 
-    return populate_conversation_graph(
+    result = populate_conversation_graph(
         database_name=database_name,
         conversation_id=conversation_id,
         relate=relate,
@@ -89,10 +140,78 @@ def run_conversation_semantic(
         # command could not enumerate, and the first write of a fresh build is
         # the one moment a reset is safe.
         reset_vectors=True,
-        window_chars=_PER_TURN_CHARS if per_turn else _WINDOW_CHARS,
+        window_chars=window_chars,
         verify=verify,
         subject_agent=subject_agent,
     )
+
+    _record_provenance(
+        database_name=database_name,
+        corpus=corpus,
+        revision=revision,
+        conversation_id=conversation_id,
+        relate=relate,
+        verify=verify,
+        subject_agent=subject_agent,
+        window_chars=window_chars,
+        result=result,
+    )
+    return result
+
+
+def _record_provenance(
+    *,
+    database_name: str,
+    corpus: str,
+    revision: str,
+    conversation_id: str,
+    relate: bool,
+    verify: bool,
+    subject_agent: bool,
+    window_chars: int,
+    result: GraphResult,
+    graphs_dir: Path = GRAPHS_DIR,
+) -> Path:
+    """Write how this graph was built, beside the results rather than in it.
+
+    After the build and not before: a file describing a graph that failed
+    halfway is worse than no file, because it reads as a description of
+    whatever the previous build left behind.
+
+    The counts go in too. They are readable from the database, but only for as
+    long as the graph is the one this file describes -- a later rebuild
+    replaces the rows and leaves this record as the only evidence of what the
+    measured graph looked like.
+    """
+    try:
+        from importlib.metadata import version
+
+        library = version("auto-ontology")
+    except Exception:  # pragma: no cover - the version is a nicety, not a key
+        library = None
+
+    record = {
+        "scope": database_name,
+        "corpus": corpus,
+        "revision": revision,
+        "conversation_id": conversation_id,
+        "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "library": library,
+        # The four settings that change what lands in the graph.
+        "verify": verify,
+        "subject_agent": subject_agent,
+        "relate": relate,
+        "window_chars": window_chars,
+        "nodes": result.nodes,
+        "knowledge_edges": result.knowledge_edges,
+        "semantic_edges": result.semantic_edges,
+        "seconds": round(result.seconds, 1),
+    }
+    graphs_dir.mkdir(parents=True, exist_ok=True)
+    path = provenance_path(database_name, graphs_dir)
+    path.write_text(json.dumps(record, indent=2) + "\n")
+    logger.info("Recorded the build settings in %s", path)
+    return path
 
 
 def repair(corpus: str, conversation_id: str, revision: str, *, apply: bool = False):
@@ -168,8 +287,8 @@ def main() -> int:
     parser.add_argument(
         "--per-turn",
         action="store_true",
-        help="One extraction call per turn, as cognee chunks. Otherwise turns "
-        "are packed to the default window size.",
+        help="One extraction call per turn. Otherwise turns are packed to the "
+        "default window size.",
     )
     parser.add_argument(
         "--no-relate",

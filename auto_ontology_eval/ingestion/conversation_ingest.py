@@ -22,8 +22,8 @@ The structured path's shape, kept deliberately:
 
 What stays per corpus is a row in :data:`CORPORA`: which source reads it, and
 nothing else. That table is ingest configuration and is kept apart from
-``auto_ontology_eval.beam.cognee.config``, which holds scoring instruments -- a judge model
-is a claim about a published number, a parser name is not.
+``auto_ontology_eval.beam.config``, which holds the scoring instrument -- a
+judge model is a claim about a published number, a parser name is not.
 
 Run after the Postgres catalog and pgvector are up, and after the corpus has
 been seeded::

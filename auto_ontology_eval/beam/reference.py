@@ -2,115 +2,162 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Cognee's own answers, so a result row can carry theirs beside ours.
+"""The paper's published 100K table, transcribed.
 
-They publish per-question artifacts for the run behind the 0.790 headline --
-the answer text, their judge's score and its reason, for each of four runs. With
-those joined onto our rows, a question we lose is readable without leaving the
-file: what we said, what they said, and what the rubric wanted.
+Table 1 of `Beyond a Million Tokens <https://arxiv.org/abs/2510.27246>`_, the
+100K block: ten abilities for each of three methods and four readers, plus the
+average the paper prints. Here rather than only in the README so a finished run
+can be reported next to it without anyone copying numbers by hand, which is how
+a metric mismatch went unnoticed for a week.
 
-Scope, and it is narrow: **one conversation**. At 100K they published
-conversation 2 and nothing else, so joining this onto a run over any other
-conversation attaches nothing. That is also the conversation every arm in the
-README was measured on, which is why it is worth having.
+Transcription is self-checking: ``tests/conversation/test_paper_reference.py``
+recomputes each column's average from its ten abilities and compares it to the
+average the paper printed. All twelve agree to the last digit, which is strong
+evidence the cells are right -- a mistyped ability would have to be cancelled
+out by a mistyped average to survive it.
 
-``cognee/vendor/results/cognee_answers_conv2.json`` is distilled from their
-four ``beam_existing_ingestion_metrics_conv1_*.json.gz`` artifacts by
-``tools/extract_cognee_answers.py``. Distilled rather than vendored whole
-because each artifact is 2MB unpacked, almost all of it ``retrieval_context``:
-85,000 to 109,000 characters of it per question, which is interesting exactly
-once and is left behind the link.
+Three things to know before reading a number here against one of ours.
 
-The distillation is checked rather than trusted. ``tools/extract_cognee_answers.py``
-recomputes their published per-ability means, overall and tau from the rows it
-keeps and refuses to write a file that does not reproduce all twelve figures.
+* **These are averages over all twenty 100K conversations.** A run over fewer
+  transcripts is not on this table, which is why ``--conversations`` defaults
+  to all of them and why a short run warns.
+* **The reader is a column, not a detail.** One unchanged RAG setup scores
+  0.269 to 0.323 depending only on which model writes the answer -- as wide as
+  the gap between their baseline and their own method.
+* **``multi_session_reasoning`` is the table's "Multi-Hop Reasoning".** The
+  dataset's ``question_type`` key and the paper's prose name the same ability
+  differently; the key is used here, since that is what a result row carries.
 """
 
 from __future__ import annotations
 
-import json
-import logging
-from functools import cache
-from pathlib import Path
-from typing import Any
+__all__ = [
+    "METHOD_NOTES",
+    "METHODS",
+    "PAPER_100K",
+    "READERS",
+    "best",
+    "column",
+]
 
-logger = logging.getLogger(__name__)
+#: The paper's three methods, as its table columns are grouped.
+#:
+#: ``vanilla``
+#:     Long-context. The entire conversation in the prompt, then the question.
+#: ``rag``
+#:     Each user-assistant turn pair is a document, embedded with
+#:     ``BAAI/bge-small-en-v1.5`` into FAISS; the top five are retrieved.
+#: ``light``
+#:     The paper's own system, and the one worth beating: episodic memory, a
+#:     working memory and a compressed scratchpad of salient facts.
+METHODS = ("vanilla", "rag", "light")
 
-COGNEE_RESULTS = Path(__file__).parent / "cognee" / "vendor" / "results"
-REFERENCE = COGNEE_RESULTS / "cognee_answers_conv2.json"
-SUMMARY = COGNEE_RESULTS / "hybrid_completion_20_20_qa_v1_cross_run_summary.json"
+#: What each method name means, short enough for a column header.
+#:
+#: Worth spelling out because the names do not say it: ``vanilla`` sounds
+#: like a weak baseline and is in fact the strongest possible context, the
+#: whole conversation in the prompt, and ``light`` sounds like a reduced
+#: setting rather than the paper's own system -- the one number here that a
+#: run has to beat.
+METHOD_NOTES = {
+    "vanilla": "full conversation",
+    "rag": "top-5 turn pairs",
+    "light": "BEAM algo",
+}
 
-#: Their artifacts are per-conversation and this is the only one at 100K.
-COVERED_CONVERSATION = "2"
+#: The four readers, in the table's column order.
+READERS = ("qwen2.5-32b", "llama-4-maverick", "gemini-2.0-flash", "gpt-4.1-nano")
 
-#: Their headline at 100K, and the number every arm here is chasing.
-COGNEE_OVERALL = 0.7943749999999999
+#: ``ability -> reader -> method -> score``, at 100K.
+PAPER_100K: dict[str, dict[str, dict[str, float]]] = {
+    "abstention": {
+        "qwen2.5-32b": {"vanilla": 0.300, "rag": 0.650, "light": 0.475},
+        "llama-4-maverick": {"vanilla": 0.200, "rag": 0.800, "light": 0.600},
+        "gemini-2.0-flash": {"vanilla": 0.800, "rag": 0.800, "light": 0.675},
+        "gpt-4.1-nano": {"vanilla": 0.475, "rag": 0.800, "light": 0.575},
+    },
+    "contradiction_resolution": {
+        "qwen2.5-32b": {"vanilla": 0.031, "rag": 0.025, "light": 0.037},
+        "llama-4-maverick": {"vanilla": 0.025, "rag": 0.031, "light": 0.031},
+        "gemini-2.0-flash": {"vanilla": 0.006, "rag": 0.050, "light": 0.018},
+        "gpt-4.1-nano": {"vanilla": 0.012, "rag": 0.018, "light": 0.031},
+    },
+    "event_ordering": {
+        "qwen2.5-32b": {"vanilla": 0.192, "rag": 0.201, "light": 0.205},
+        "llama-4-maverick": {"vanilla": 0.190, "rag": 0.162, "light": 0.166},
+        "gemini-2.0-flash": {"vanilla": 0.181, "rag": 0.191, "light": 0.166},
+        "gpt-4.1-nano": {"vanilla": 0.181, "rag": 0.169, "light": 0.177},
+    },
+    "information_extraction": {
+        "qwen2.5-32b": {"vanilla": 0.425, "rag": 0.338, "light": 0.479},
+        "llama-4-maverick": {"vanilla": 0.510, "rag": 0.392, "light": 0.518},
+        "gemini-2.0-flash": {"vanilla": 0.333, "rag": 0.341, "light": 0.464},
+        "gpt-4.1-nano": {"vanilla": 0.273, "rag": 0.362, "light": 0.538},
+    },
+    "instruction_following": {
+        "qwen2.5-32b": {"vanilla": 0.400, "rag": 0.375, "light": 0.362},
+        "llama-4-maverick": {"vanilla": 0.412, "rag": 0.375, "light": 0.412},
+        "gemini-2.0-flash": {"vanilla": 0.275, "rag": 0.287, "light": 0.362},
+        "gpt-4.1-nano": {"vanilla": 0.425, "rag": 0.350, "light": 0.400},
+    },
+    "knowledge_update": {
+        "qwen2.5-32b": {"vanilla": 0.437, "rag": 0.275, "light": 0.362},
+        "llama-4-maverick": {"vanilla": 0.300, "rag": 0.350, "light": 0.450},
+        "gemini-2.0-flash": {"vanilla": 0.125, "rag": 0.325, "light": 0.300},
+        "gpt-4.1-nano": {"vanilla": 0.275, "rag": 0.375, "light": 0.375},
+    },
+    "multi_session_reasoning": {
+        "qwen2.5-32b": {"vanilla": 0.222, "rag": 0.203, "light": 0.281},
+        "llama-4-maverick": {"vanilla": 0.152, "rag": 0.225, "light": 0.353},
+        "gemini-2.0-flash": {"vanilla": 0.200, "rag": 0.148, "light": 0.225},
+        "gpt-4.1-nano": {"vanilla": 0.178, "rag": 0.263, "light": 0.365},
+    },
+    "preference_following": {
+        "qwen2.5-32b": {"vanilla": 0.554, "rag": 0.379, "light": 0.566},
+        "llama-4-maverick": {"vanilla": 0.450, "rag": 0.512, "light": 0.625},
+        "gemini-2.0-flash": {"vanilla": 0.300, "rag": 0.416, "light": 0.462},
+        "gpt-4.1-nano": {"vanilla": 0.437, "rag": 0.550, "light": 0.625},
+    },
+    "summarization": {
+        "qwen2.5-32b": {"vanilla": 0.128, "rag": 0.074, "light": 0.232},
+        "llama-4-maverick": {"vanilla": 0.065, "rag": 0.111, "light": 0.238},
+        "gemini-2.0-flash": {"vanilla": 0.018, "rag": 0.093, "light": 0.139},
+        "gpt-4.1-nano": {"vanilla": 0.028, "rag": 0.083, "light": 0.202},
+    },
+    "temporal_reasoning": {
+        "qwen2.5-32b": {"vanilla": 0.112, "rag": 0.162, "light": 0.112},
+        "llama-4-maverick": {"vanilla": 0.100, "rag": 0.275, "light": 0.187},
+        "gemini-2.0-flash": {"vanilla": 0.187, "rag": 0.150, "light": 0.125},
+        "gpt-4.1-nano": {"vanilla": 0.112, "rag": 0.125, "light": 0.162},
+    },
+}
+
+#: The averages the paper prints, kept separately so they can check the cells
+#: rather than being derived from them.
+PAPER_100K_AVERAGE: dict[str, dict[str, float]] = {
+    "qwen2.5-32b": {"vanilla": 0.280, "rag": 0.269, "light": 0.311},
+    "llama-4-maverick": {"vanilla": 0.240, "rag": 0.323, "light": 0.358},
+    "gemini-2.0-flash": {"vanilla": 0.242, "rag": 0.280, "light": 0.294},
+    "gpt-4.1-nano": {"vanilla": 0.239, "rag": 0.309, "light": 0.345},
+}
 
 
-@cache
-def cognee_ability_means() -> dict[str, float]:
-    """Their published per-ability rubric means, or empty if the file is gone.
+def column(reader: str, method: str) -> dict[str, float]:
+    """One cell of the table, as ``ability -> score``."""
+    if reader not in READERS:
+        raise KeyError(f"unknown reader {reader!r}; known: {', '.join(READERS)}")
+    if method not in METHODS:
+        raise KeyError(f"unknown method {method!r}; known: {', '.join(METHODS)}")
+    return {ability: readers[reader][method] for ability, readers in PAPER_100K.items()}
 
-    Read from their cross-run summary rather than recomputed from the answers,
-    so the comparison column is their arithmetic and not ours.
+
+def best(method: str) -> tuple[str, float]:
+    """The reader with the highest average for *method*, and that average.
+
+    What a run is quoted against: beating the weakest column of their own
+    system is not beating their system.
     """
-    if not SUMMARY.exists():
-        return {}
-    report = json.loads(SUMMARY.read_text())
-    return {
-        ability: stats["beam_rubric"]["mean"]
-        for ability, stats in report["by_question_type"].items()
-    }
-
-
-@cache
-def cognee_answers() -> dict[str, dict[str, Any]]:
-    """Their answers keyed by question text, or empty if the file is missing.
-
-    Keyed by the question rather than by index: ours are 1-based over the whole
-    400-question file and theirs are 0-based within one conversation, so the
-    two indices do not line up and matching on them would silently pair the
-    wrong rows. The question strings are byte-identical across all twenty.
-
-    Empty rather than raising, so a run without the reference file still
-    produces results -- the columns are a convenience, not a dependency.
-    """
-    if not REFERENCE.exists():
-        logger.warning("No cognee reference at %s; rows will omit it.", REFERENCE)
-        return {}
-    return json.loads(REFERENCE.read_text())["questions"]
-
-
-def cognee_columns(
-    *, conversation_id: str, question: str, run: int = 0
-) -> dict[str, Any]:
-    """Their answer and score for one question, as columns to merge into a row.
-
-    *run* picks which of their four runs to show the answer from, paired with
-    our round. Nineteen of their twenty questions got a different answer each
-    run and five got a different score, so there is no single answer of theirs
-    to show; pairing by index at least shows four distinct ones across four
-    rounds instead of the same one four times.
-
-    ``cognee_score`` is that run's. ``cognee_score_mean`` is all four, which is
-    the number their published table is made of and the one to compare a pooled
-    result against.
-
-    Returns ``{}`` for a question they did not publish, which is every question
-    of every conversation but one.
-    """
-    entry = cognee_answers().get(question.strip())
-    if entry is None or str(conversation_id) != entry["conversation_id"]:
-        return {}
-
-    runs = entry["runs"]
-    theirs = runs[run % len(runs)]
-    return {
-        "cognee_answer": theirs["answer"],
-        "cognee_score": theirs["score"],
-        "cognee_reason": theirs["reason"],
-        "cognee_score_mean": sum(r["score"] for r in runs) / len(runs),
-        "cognee_run": theirs["run"],
-        "cognee_context_chars": theirs["context_chars"],
-        "golden_answer": entry["golden_answer"],
-    }
+    if method not in METHODS:
+        raise KeyError(f"unknown method {method!r}; known: {', '.join(METHODS)}")
+    reader = max(READERS, key=lambda r: PAPER_100K_AVERAGE[r][method])
+    return reader, PAPER_100K_AVERAGE[reader][method]

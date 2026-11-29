@@ -11,21 +11,35 @@ import argparse
 import pytest
 
 import main
-from auto_ontology_eval.beam.cognee.config import BEAM
-from auto_ontology_eval.beam.cognee.judge import DEFAULT_JUDGE_MODEL
+from auto_ontology_eval.beam.config import BEAM
+from auto_ontology_eval.beam.judge import DEFAULT_JUDGE_MODEL
 
 
-def test_beam_is_cognees_instrument() -> None:
-    """Our score is only comparable with their 0.794 on their instrument."""
-    assert list(main.CONVERSATION_BENCHMARKS) == ["beam"]
-    spec = BEAM
-    # Their report, Appendix A: gpt-5 judges. Their saved config does not name
-    # the model, so it is pinned here, and the judge defaults to it as well.
-    assert spec.judge_model == "azure/openai/gpt-5" == DEFAULT_JUDGE_MODEL
-    # Cognee's four rounds. The judge is stochastic and run-to-run spread is
-    # about 0.035, so a single round is a different measurement, not a cheaper
-    # one.
-    assert spec.rounds == 4
+def test_beam_is_the_papers_instrument() -> None:
+    """The one entry is the paper's own, down to the model it hardcodes."""
+    # The paper never states its judge; upstream's ``src/llm.py`` hardcodes
+    # ``gpt-4.1-mini`` at temperature 0 and hands that one client to all ten
+    # ability evaluators. Pinned from the code, not guessed.
+    assert BEAM.judge_model == "azure/openai/gpt-4.1-mini" == DEFAULT_JUDGE_MODEL
+    # Their table reports a single pass.
+    assert BEAM.rounds == 1
+    # The transcripts, named rather than assumed equal to the benchmark name.
+    assert BEAM.corpus == "beam"
+
+
+def test_the_registry_holds_one_benchmark() -> None:
+    assert main.CONVERSATION_BENCHMARKS == ("beam",)
+    assert main.setup_for("beam") is BEAM
+
+
+def test_the_setup_pins_the_instrument_and_nothing_about_the_answer() -> None:
+    """How the answer is produced is the agent's and the environment's.
+
+    A reader, a turn budget or a retrieval depth pinned here would describe a
+    configuration no other caller runs, so the run records the budget it
+    actually used onto every row instead.
+    """
+    assert set(vars(BEAM)) == {"name", "corpus", "judge_model", "rounds"}
 
 
 def test_sql_datasets_are_not_conversation_benchmarks() -> None:
@@ -50,7 +64,7 @@ def test_conversation_flags_are_rejected_on_a_sql_dataset() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--database-name")
     main._add_conversation_arguments(parser)
-    args = parser.parse_args(["--database-name", "bird", "--retrieval", "agent"])
+    args = parser.parse_args(["--database-name", "bird", "--scale", "500K"])
     with pytest.raises(SystemExit):
         main._reject_conversation_flags(parser, args)
 
@@ -68,7 +82,9 @@ def test_defaulted_conversation_flags_are_allowed_on_a_sql_dataset() -> None:
     main._reject_conversation_flags(parser, args)
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, *argv: str) -> list[tuple[str, dict]]:
+def _run(
+    monkeypatch: pytest.MonkeyPatch, *argv: str, benchmark: str = "beam"
+) -> list[tuple[str, dict]]:
     """Drive the real ``main`` with the three expensive stages recorded.
 
     Through the command line rather than a hand-built namespace, so the flags,
@@ -90,8 +106,33 @@ def _run(monkeypatch: pytest.MonkeyPatch, *argv: str) -> list[tuple[str, dict]]:
     monkeypatch.setattr(
         "auto_ontology_eval.env.load_env", lambda *a, **k: None, raising=True
     )
-    main.main(["--database-name", "beam", "--skip-migrate", *argv])
+    main.main(["--database-name", benchmark, "--skip-migrate", *argv])
     return calls
+
+
+def test_a_run_carries_the_papers_instrument_into_the_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checked through the command line, since that is where it could go wrong.
+
+    Nothing in the argv below names a judge. It comes from the setup, which is
+    what keeps the number on the paper's scale rather than on a third one
+    nobody has published.
+    """
+    calls = _run(monkeypatch, "--skip-ingest", "--skip-semantic")
+    ((stage, kwargs),) = calls
+    assert stage == "stage_conversation_benchmark"
+    assert kwargs["setup"] is BEAM
+    assert kwargs["setup"].judge_model == "azure/openai/gpt-4.1-mini"
+
+
+def test_the_benchmark_reaches_the_beam_corpus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _run(monkeypatch, "--skip-semantic", "--skip-eval")
+    assert calls == [
+        ("stage_conversation_ingest", {"scale": "100K", "ids": None, "reset": True})
+    ]
 
 
 def test_conversations_limit_the_ingest_too(monkeypatch: pytest.MonkeyPatch) -> None:

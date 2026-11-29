@@ -14,19 +14,19 @@ Three steps, each writing a file the next one reads:
     to remember to pass.
 
 ``answer_questions``
-    Retrieve and answer. Writes ``<tag>_answers.jsonl``: the question, what
-    retrieval returned, and what the reader said. No scoring.
+    Hands each question to the agent. Writes ``<tag>_answers.jsonl``: the
+    question, the answer, and the trajectory that produced it. No scoring.
 
 ``judge_answers``
     Scores that file. Writes ``<tag>.jsonl`` and ``<tag>_summary.json``.
 
 Answering and judging are separate because they fail and change for unrelated
 reasons, and each is expensive enough that redoing both to fix one is the main
-cost of an experiment. A judge prompt fix should not cost 400 reader calls, and
-a retrieval change should not cost 1,051 judge calls. It also means an answers
+cost of an experiment. A judge fix should not cost 400 agent runs, and a
+retrieval change should not cost 1,051 judge calls. It also means an answers
 file is reviewable on its own: when a score looks wrong the question is almost
-always whether retrieval found the turn, and that is answerable from
-``<tag>_answers.jsonl`` without rerunning anything.
+always whether the agent found the turn, and the trajectory in
+``<tag>_answers.jsonl`` answers that without rerunning anything.
 
 Upstream splits them the same way, into ``answer_generation.py`` and
 ``run_evaluation.py``.
@@ -46,6 +46,7 @@ import re
 import statistics
 import time
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from pathlib import Path
@@ -54,17 +55,10 @@ from typing import Any
 
 from langchain_core.callbacks import get_usage_metadata_callback
 
-from .cognee import ability_means, overall, score_question
-from .cognee.scoring import mean
-from .cognee.judge import DEFAULT_JUDGE_MODEL, make_ask
-from .reader import answer as read_answer
-from .reference import (
-    COGNEE_OVERALL,
-    COVERED_CONVERSATION,
-    cognee_ability_means,
-    cognee_columns,
-)
-from .reader import cognee_system_prompts, make_reader, resolve_model
+from .endpoint import make_ask, resolve_judge_model
+from . import judge as instrument
+from .reference import best, column
+from .scoring import ability_means, mean, overall
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +73,11 @@ DATA_DIR = Path(__file__).resolve().parents[2] / "datasets" / CORPUS
 #: nobody can reproduce.
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "beam"
 
-#: Whose judge prompt scored a row, recorded on every row and summary so
-#: ``compare_cognee.py`` can refuse a run judged any other way.
-JUDGE_PROMPT = "cognee"
-
-#: Turns retrieved per question on the vector arm.
-DEFAULT_TOP_K = 5
+#: Which instrument scored a row, recorded on every row and in every summary.
+#: There is only one, which is exactly why it is still written down: a result
+#: file that does not say how it was judged cannot be read years later, and
+#: this repository has already scored BEAM two different ways.
+JUDGE_PROMPT = "beam"
 
 
 def scope_for(scale: str, conversation_id: str) -> str:
@@ -207,8 +200,8 @@ def token_counts(usage: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def agent_limits() -> dict[str, int]:
-    """The agent's budget for this run, read from the library that enforces it.
+def agent_limits() -> dict[str, int | str]:
+    """The agent's budget and reader, read from the library that enforces them.
 
     Recorded per row because it is not ours to set. The ReAct loop takes these
     from the environment at call time, so they are neither in the benchmark
@@ -221,6 +214,7 @@ def agent_limits() -> dict[str, int]:
     annotated with budgets that did not apply to it.
     """
     from auto_ontology.retrieval.text_to_sql.react import config
+    from auto_ontology.utils.model_config import resolve
 
     return {
         # The conversation ceiling is the one this arm answers under; the
@@ -231,7 +225,50 @@ def agent_limits() -> dict[str, int]:
         ),
         "react_max_observation_chars": config.max_observation_chars(),
         "react_max_tool_calls": config.max_tool_calls(),
+        # Which model wrote the answers, read the same way and for the same
+        # reason. The paper's table is four columns of one method because the
+        # reader is worth as much as the method -- one unchanged RAG setup
+        # spans 0.269 to 0.323 on reader alone -- so a score of ours filed
+        # without naming its reader is as unreadable as one of theirs would be.
+        # Both are recorded: the agent reasons on the first and falls back to
+        # the second for calls marked non-reasoning.
+        "reader_model": resolve("REASONING", "MODEL"),
+        "reader_model_non_reasoning": resolve("NON_REASONING", "MODEL"),
     }
+
+
+def plan_path(scale: str, tag: str, results_dir: Path = RESULTS_DIR) -> Path:
+    """Where the intended size of a run is written before it starts."""
+    return results_dir / scale / f"{tag}_plan.json"
+
+
+def _write_plan(
+    scale: str, tag: str, results_dir: Path, rows: Sequence[dict[str, Any]]
+) -> Path:
+    """Record how many questions this run means to answer, before answering any.
+
+    The streamed output cannot say how far along it is: a reader counting
+    finished rows knows the numerator and has to infer the denominator, and
+    every inference is wrong early on -- conversations arrive one at a time,
+    so a guess from the conversations seen so far reads 16/20 at the point a
+    400-question run is 4% done. Written first so it is there for the whole
+    run, which is the only time anyone wants it.
+    """
+    out = plan_path(scale, tag, results_dir)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        json.dumps(
+            {
+                "questions": len(rows),
+                "conversations": sorted({str(r["conversation_id"]) for r in rows}),
+                "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return out
 
 
 def answers_path(scale: str, tag: str, results_dir: Path = RESULTS_DIR) -> Path:
@@ -242,13 +279,11 @@ def answers_path(scale: str, tag: str, results_dir: Path = RESULTS_DIR) -> Path:
 def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
     """Answer *question* about the *scope* transcript through the ReAct agent.
 
-    The other arms retrieve once and hand the result to a reader. This hands
-    the question to the agent instead, with conversation search on and nothing
-    else: the agent chooses what to search for, reads what comes back, and may
-    search again before it answers. That loop is the whole point of the arm --
-    two of the losses that survived every prompt change need a second look at
-    the transcript, and no amount of tuning a single retrieval can give them
-    one.
+    Conversation search is on and nothing else: the agent chooses what to
+    search for, reads what comes back, and may search again before it answers.
+    That loop is the whole point -- the paper's RAG baseline retrieves once,
+    and two of the losses that survived every prompt change need a second look
+    at the transcript, which no amount of tuning a single retrieval can give.
 
     A conversation memory is a ``catalog_database`` carrying transcripts and no
     tables, so ``calculation`` is off: there is no warehouse to connect to and
@@ -257,12 +292,9 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
 
     Returns ``(response, trajectory)``. The trajectory is the agent's whole
     path -- every tool call with its arguments and every observation that came
-    back -- which is the only record of what it chose to do, since unlike the
-    one-shot arms nothing here decided the retrieval in advance. It is also
-    why no context string is returned: the agent assembles its own and does
-    not report it, so a row from this arm has ``context_chars`` of 0 and is
-    excluded from the empty-context warning below rather than counted as a
-    retrieval failure.
+    back -- which is the only record of what it chose to do, since nothing
+    here decided the retrieval in advance. It is also why no context string is
+    returned: the agent assembles its own and does not report it.
     """
     from auto_ontology.retrieval.text_to_sql.main import (
         get_agent_response_with_state,
@@ -383,58 +415,40 @@ def answer_questions(
     *,
     scale: str,
     ids: Sequence[str] | None = None,
-    top_k: int = DEFAULT_TOP_K,
-    widen: int = 0,
-    reader_model: str | None = None,
     workers: int = 4,
-    tag: str = "ontology",
+    tag: str = "agent",
     limit: int | None = None,
-    retrieval: str = "vector",
     results_dir: Path = RESULTS_DIR,
 ) -> int:
-    """Retrieve and answer, without scoring. Returns the answers written.
+    """Answer every question with the agent, without scoring.
 
-    The rubric is carried into the output so the judging step needs nothing but
-    this file -- a scored result should be reproducible from one artifact, not
-    from one artifact plus whatever ``questions.csv`` happens to say later.
+    Returns the answers written. The rubric is carried into the output so the
+    judging step needs nothing but this file -- a scored result should be
+    reproducible from one artifact, not from one artifact plus whatever
+    ``questions.csv`` happens to say later.
 
-    Two arms. ``vector`` searches turn text once and reads the result;
-    ``agent`` hands the question to the ReAct loop, which searches as often as
-    it decides to. The one-shot ontology arms were removed: the agent reaches
-    the same ontology through its own tool, so keeping a second path to it
-    meant two ways of asking one question and only one of them maintained.
+    One arm, deliberately. A one-shot similarity search read by a single
+    reader is precisely BEAM's RAG baseline, and they published it for four
+    readers; re-running a weaker version of a number they already measured
+    would only invite quoting ours in its place. So the baseline column stays
+    theirs, and this answers with the system under test.
     """
-    from auto_ontology.retrieval.conversation import search_turns
-
     rows = load_questions(scale, ids)
     if limit is not None:
         rows = rows[:limit]
     if not rows:
         raise SystemExit(f"No questions selected for scale {scale}")
 
-    # What actually governed this run, per arm. The agent is its own reader
-    # and does its own searching, so building a reader for it, or recording
-    # the reader and the turn budget beside its answers, would describe a
-    # configuration that never touched them -- the same failure as omitting
-    # the budget that did.
-    read: Any = None
-    prompts: dict[str, str] = {}
-    if retrieval == "agent":
-        applied: dict[str, Any] = agent_limits()
-    else:
-        read = make_reader(model=reader_model)
-        prompts = cognee_system_prompts()
-        applied = {
-            "reader_model": resolve_model(reader_model),
-            "reader_prompt": "cognee",
-            "top_k": top_k,
-            "widen": widen,
-        }
+    # What actually governed this run. The agent is its own reader and does
+    # its own searching, so its budget is the only thing here worth recording
+    # -- and it comes from the environment the whole library shares rather
+    # than from an argument, which is why it is read rather than passed.
+    applied: dict[str, Any] = agent_limits()
+    _write_plan(scale, tag, results_dir, rows)
     logger.info(
-        "Answering %d question(s) over %d conversation(s): retrieval=%s workers=%d %s",
+        "Answering %d question(s) over %d conversation(s): workers=%d %s",
         len(rows),
         len({r["conversation_id"] for r in rows}),
-        retrieval,
         workers,
         " ".join(f"{k}={v}" for k, v in applied.items()),
     )
@@ -444,33 +458,11 @@ def answer_questions(
         started = time.monotonic()
         # Entered inside the worker, because the handler travels on a
         # contextvar and a ThreadPoolExecutor thread does not inherit one
-        # entered outside. Verified to capture both arms: the reader's single
-        # call and the agent's whole loop, several frames down in the library.
-        trajectory: list[dict[str, Any]] = []
+        # entered outside. Verified to capture the agent's whole loop,
+        # several frames down in the library.
         with get_usage_metadata_callback() as usage:
-            if retrieval == "agent":
-                # The agent reads for itself, so the reader built above is unused
-                # and the retrieval counters stay at zero: what it searched for and
-                # how often is its own decision and is not knowable from here.
-                # Deliberately not comparable with the other arms -- they get one
-                # search and one answer, which is the published setup.
-                hits = []
-                context = ""
-                response, trajectory = agent_answer(row["question"], scope)
-                require_own_conversation(trajectory, row["conversation_id"])
-            elif retrieval == "vector":
-                hits = search_turns(
-                    row["question"], database_name=scope, top_k=top_k, widen=widen
-                )
-            else:
-                raise ValueError(f"unknown retrieval {retrieval!r}")
-            if retrieval != "agent":
-                response, context = read_answer(
-                    row["question"],
-                    hits,
-                    read,
-                    system=prompts.get(row["ability"], prompts["default"]),
-                )
+            response, trajectory = agent_answer(row["question"], scope)
+            require_own_conversation(trajectory, row["conversation_id"])
         return {
             "conversation_id": row["conversation_id"],
             "ability": row["ability"],
@@ -479,35 +471,17 @@ def answer_questions(
             "difficulty": row["difficulty"],
             "rubric": row["rubric"],
             "response": response,
-            "retrieved": [
-                {
-                    "turn_index": h.turn_index,
-                    "session_index": h.session_index,
-                    "distance": h.distance,
-                }
-                for h in hits
-            ],
-            "matched": sum(1 for h in hits if h.matched),
-            # The reader's whole input, not just its length. Without it a
-            # wrong answer cannot be told apart from a wrong retrieval, which
-            # is the first question asked of every loss. Empty on the agent
-            # arm, which assembles its own and reports a trajectory instead.
-            "context": context,
-            "context_chars": len(context),
-            "retrieval": retrieval,
             **applied,
             "seconds": round(time.monotonic() - started, 1),
             # What the answer cost, summed over every model call the question
-            # caused. The one-shot arms spend one call and the agent spends
-            # one per step, so this is the only number that puts them on the
-            # same footing: a higher score bought with four times the tokens
-            # is a different trade from the same score bought with one call,
-            # and the score alone cannot tell them apart.
+            # caused. The agent spends one per step, so a higher score bought
+            # with four times the tokens is visible here as a different trade
+            # from the same score bought with one call -- which the score
+            # alone cannot tell apart.
             **token_counts(usage.usage_metadata),
-            # Only the agent arm has one. For the others the retrieval is
-            # settled before the question is seen, so "retrieved" above
-            # already says everything there is to say about what was looked
-            # at; here it is the only record of what the agent chose to do.
+            # The only record of what was looked at. The agent decides its own
+            # searches, so unlike a fixed retrieval there is nothing settled
+            # before the question is seen that could be written down instead.
             **({"trajectory": trajectory} if trajectory else {}),
         }
 
@@ -516,23 +490,12 @@ def answer_questions(
         rows, work, out=out, workers=workers, verb="answered"
     )
 
-    # The agent arm reports no context by construction, so counting it here
-    # would report every question as a retrieval failure.
-    empty = (
-        0 if retrieval == "agent" else sum(1 for r in results if not r["context_chars"])
-    )
     blank = sum(1 for r in results if not r["response"].strip())
     logger.info("Wrote %d answer(s) in %.0fs -> %s", len(results), seconds, out)
-    if empty:
-        logger.warning(
-            "%d question(s) retrieved no context at all -- those are retrieval "
-            "failures, not reader failures.",
-            empty,
-        )
     if blank:
         logger.warning(
-            "%d answer(s) came back empty with context present -- a reasoning "
-            "reader out of token budget. They will score 0 on every nugget.",
+            "%d answer(s) came back empty -- a reasoning reader out of token "
+            "budget, or an agent that gave up. They score 0 on every nugget.",
             blank,
         )
     return len(results)
@@ -547,7 +510,7 @@ def load_answers(
         raise SystemExit(
             f"No answers at {path}. Produce them first with:\n\n"
             f"    uv run python main.py --database-name beam --scale {scale} "
-            f"--retrieval {tag} --skip-ingest --skip-semantic"
+            "--skip-ingest --skip-semantic"
         )
     with path.open(encoding="utf-8") as handle:
         return [json.loads(line) for line in handle if line.strip()]
@@ -589,25 +552,22 @@ def _require_one_question_set(
         )
 
 
-def _retrieval_settings(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """How *rows* were produced, for the summary.
+def _answer_settings(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """What the agent answered under, for the summary.
 
     A list rather than a value per key, because a mixed answers file is a real
-    possibility -- appending a re-run of a few questions at a different ``top_k``
-    is the obvious way to patch a partial run, and a summary claiming the whole
-    file used one setting would hide that. Older files predate these keys and
-    report ``unrecorded``.
+    possibility -- appending a re-run of a few questions under a larger tool
+    budget is the obvious way to patch a partial run, and a summary claiming
+    the whole file used one setting would hide that. Older files predate these
+    keys and report ``unrecorded``.
     """
     settings: dict[str, Any] = {}
     for key in (
-        "reader_model",
-        "reader_prompt",
-        "retrieval",
-        "top_k",
-        "widen",
         "react_max_conversation_observation_chars",
         "react_max_observation_chars",
         "react_max_tool_calls",
+        "reader_model",
+        "reader_model_non_reasoning",
     ):
         seen = sorted({str(r.get(key, "unrecorded")) for r in rows})
         settings[key] = seen[0] if len(seen) == 1 else seen
@@ -617,11 +577,10 @@ def _retrieval_settings(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def judge_answers(
     *,
     scale: str,
-    tag: str = "ontology",
+    tag: str = "agent",
     judge_model: str | None = None,
     workers: int = 4,
     limit: int | None = None,
-    cognee_run: int = 0,
     results_dir: Path = RESULTS_DIR,
 ) -> dict[str, Any]:
     """Score an answers file. Returns the summary.
@@ -630,26 +589,23 @@ def judge_answers(
     summary read as a score is worse than no summary: the headline number gives
     each of the ten abilities a tenth of the weight regardless of how many of
     its questions actually ran.
-
-    *cognee_run* is which of their four published runs each row shows the
-    answer from; ``run_rounds`` pairs it with ours so four rounds show four of
-    theirs rather than one of theirs four times.
     """
     rows = load_answers(scale, tag, results_dir)
     if limit is not None:
         rows = rows[:limit]
 
-    ask = make_ask(model=judge_model)
+    model = resolve_judge_model(judge_model, instrument.DEFAULT_JUDGE_MODEL)
+    ask = make_ask(model=model)
     logger.info(
         "Judging %d answer(s) with %s, workers=%d",
         len(rows),
-        judge_model or DEFAULT_JUDGE_MODEL,
+        model,
         workers,
     )
 
     def work(row: dict[str, Any]) -> dict[str, Any]:
         started = time.monotonic()
-        result = score_question(
+        result = instrument.score_question(
             conversation_id=row["conversation_id"],
             ability=row["ability"],
             question=row["question"],
@@ -661,21 +617,11 @@ def judge_answers(
             **{k: v for k, v in asdict(result).items() if k != "verdicts"},
             "question_index": row["question_index"],
             "difficulty": row["difficulty"],
-            "retrieved": row["retrieved"],
-            "context_chars": row["context_chars"],
-            # Empty for every question they did not publish, which is all of
-            # them outside conversation 2. A lost question is then readable
-            # without opening a second file: our answer, theirs, and the gold.
-            **cognee_columns(
-                conversation_id=row["conversation_id"],
-                question=row["question"],
-                run=cognee_run,
-            ),
             "verdicts": [asdict(v) for v in result.verdicts],
             # On every row, so a verdict read back later can be checked against
             # the judge it is being compared as.
             "judge_prompt": JUDGE_PROMPT,
-            "judge_model": judge_model or DEFAULT_JUDGE_MODEL,
+            "judge_model": model,
             "seconds": round(time.monotonic() - started, 1),
         }
 
@@ -697,16 +643,22 @@ def judge_answers(
         "conversations": sorted({r["conversation_id"] for r in results}, key=int),
         "dataset": dataset_source(scale),
         # Read off the answers rather than taken as an argument: judging does
-        # not choose the reader, and a summary that named a reader the answers
-        # were not produced by would be worse than one that named none.
-        **_retrieval_settings(rows),
-        "judge_model": judge_model or DEFAULT_JUDGE_MODEL,
+        # not choose the budget the answers were produced under, and a summary
+        # naming one they were not produced by is worse than naming none.
+        **_answer_settings(rows),
+        "judge_model": model,
         "judge_prompt": JUDGE_PROMPT,
         "judge_errors": sum(
             1
             for r in results
             for v in r["verdicts"]
             if str(v["reason"]).startswith("ERROR:")
+        ),
+        # How each scored conversation's graph was built. On the summary and
+        # not in a note somewhere, because the settings change what the agent
+        # can retrieve, and two runs built differently are not two runs.
+        "graphs": _graph_provenance(
+            sorted({r["conversation_id"] for r in results}, key=int), scale
         ),
         "ability_means": ability_means(scored),
         "overall": overall(scored),
@@ -718,35 +670,82 @@ def judge_answers(
     return summary
 
 
-def _comparable(summary: dict[str, Any]) -> bool:
-    """Whether this run can honestly be put beside cognee's published figures.
+def _graph_provenance(conversation_ids: Sequence[str], scale: str) -> dict[str, Any]:
+    """The build settings behind each conversation's graph.
 
-    Their 0.794 is conversation 2 under their judge. A run over other
-    conversations is a different question set, so the gap column would compare
-    unlike things and is left off rather than printed with a caveat nobody
-    reads.
+    Only the settings, not the counts: a summary says what a run measured, and
+    repeating how many nodes each graph had would make it the place people
+    read that from, which is the provenance file's job.
+
+    A conversation whose graph predates the recording gets ``None``. Left
+    visible rather than dropped -- a run over twenty conversations where one
+    of them has no record is a run whose number cannot be reproduced, and the
+    summary should say so rather than look complete.
     """
-    return summary.get("judge_prompt") == JUDGE_PROMPT and [
-        str(c) for c in summary.get("conversations") or []
-    ] == [COVERED_CONVERSATION]
+    from auto_ontology_eval.ingestion.conversation_semantic import read_provenance
+
+    settings = ("verify", "subject_agent", "relate", "window_chars", "built_at")
+    out: dict[str, Any] = {}
+    for conversation_id in conversation_ids:
+        record = read_provenance(scope_for(scale, conversation_id))
+        out[conversation_id] = (
+            None if record is None else {k: record.get(k) for k in settings}
+        )
+    return out
+
+
+def _warn_on_mixed_graphs(summary: dict[str, Any]) -> None:
+    """Say so when the graphs behind one number were not built the same way.
+
+    The failure this exists for: conversation 2 was built months before the
+    other nineteen, with flags nobody wrote down, and the resulting average
+    looked like one measurement.
+    """
+    graphs: dict[str, Any] = summary.get("graphs") or {}
+    unrecorded = sorted(k for k, v in graphs.items() if v is None)
+    if unrecorded:
+        logger.warning(
+            "No build record for conversation(s) %s -- rebuild them, or this "
+            "number cannot be reproduced.",
+            ", ".join(unrecorded),
+        )
+
+    names = ("verify", "subject_agent", "window_chars")
+    built: dict[tuple[Any, ...], list[str]] = {}
+    for conversation_id, record in graphs.items():
+        if record is not None:
+            built.setdefault(tuple(record[n] for n in names), []).append(
+                conversation_id
+            )
+    if len(built) > 1:
+        logger.warning("The graphs behind this number were not built alike:")
+        for settings, ids in sorted(built.items(), key=lambda kv: len(kv[1])):
+            described = ", ".join(f"{n}={v}" for n, v in zip(names, settings))
+            logger.warning("  %-46s conversation(s) %s", described, ", ".join(ids))
 
 
 def _report(summary: dict[str, Any]) -> None:
-    """Print the summary next to the number it has to be compared against.
+    """Print the summary next to the numbers it has to be compared against.
 
-    Cognee's column is printed inline rather than left to ``compare_cognee.py``,
-    because the question a finished run raises is always which abilities it lost
-    on, and reading that off two files is how a 0.19 metric mismatch went
-    unnoticed for a week.
+    The paper's columns are printed inline rather than left to a separate
+    script, because the question a finished run raises is always which
+    abilities it lost on, and reading that off two files is how a 0.19 metric
+    mismatch went unnoticed for a week.
+
+    Their LIGHT column is the comparison that matters: beating the RAG
+    baseline only says we beat naive retrieval. The reader differs -- they ran
+    four models and we answer with the agent -- so this is a comparison of
+    systems on one instrument, not a controlled swap of one part.
+
     """
     means: dict[str, float] = summary["ability_means"]
-    theirs = cognee_ability_means() if _comparable(summary) else {}
+    reader, _ = best("light")
+    theirs = column(reader, "light")
 
-    logger.info("%s", "=" * 62)
+    logger.info("%s", "=" * 58)
     logger.info("BEAM %s / %s", summary["scale"], summary["tag"])
-    logger.info("%s", "=" * 62)
-    if theirs:
-        logger.info("  %-26s %6s %8s %8s", "", "ours", "cognee", "gap")
+    logger.info("%s", "=" * 58)
+    logger.info("  %-26s %6s %8s %8s", "", "ours", "LIGHT", "gap")
     for ability in sorted(means):
         if ability in theirs:
             logger.info(
@@ -758,23 +757,31 @@ def _report(summary: dict[str, Any]) -> None:
             )
         else:
             logger.info("  %-26s %6.3f", ability, means[ability])
-    if theirs:
+
+    logger.info("%s", "-" * 58)
+    for method, label in (("rag", "BEAM RAG baseline"), ("light", "BEAM LIGHT")):
+        who, score = best(method)
         logger.info(
-            "  %-26s %6.3f %8.3f %+8.3f",
-            "OVERALL",
-            summary["overall"],
-            COGNEE_OVERALL,
-            summary["overall"] - COGNEE_OVERALL,
+            "  %-26s %6.3f %+8.3f  (%s)",
+            label,
+            score,
+            summary["overall"] - score,
+            who,
         )
-    else:
-        logger.info("  %-26s %.3f", "OVERALL", summary["overall"])
-    logger.info("%s", "-" * 62)
-    logger.info("  %-26s %.3f  (conversation 2, 4 runs)", "cognee", COGNEE_OVERALL)
+    logger.info("  %-26s %6.3f", "OVERALL", summary["overall"])
     if len(means) < 10:
         logger.warning(
             "Only %d of 10 abilities have questions -- this number is not "
             "comparable to the published one.",
             len(means),
+        )
+    _warn_on_mixed_graphs(summary)
+    published = sorted(str(c) for c in summary.get("conversations") or [])
+    if len(published) < 20:
+        logger.warning(
+            "%d of 20 conversations -- the paper's table averages all twenty, "
+            "so this number is not on it.",
+            len(published),
         )
 
 
@@ -784,22 +791,16 @@ def run_rounds(
     rounds: int,
     tag: str,
     ids: Sequence[str] | None = None,
-    top_k: int = DEFAULT_TOP_K,
-    widen: int = 0,
-    reader_model: str | None = None,
     judge_model: str | None = None,
     workers: int = 4,
     limit: int | None = None,
     results_dir: Path = RESULTS_DIR,
-    retrieval: str = "vector",
 ) -> dict[str, Any]:
     """Answer and judge *rounds* times, then average, writing a pooled summary.
 
     Each round re-answers as well as re-judges. Re-judging fixed answers would
     measure only judge variance and would understate the spread a reader
     contributes at the same temperature, which is the larger of the two.
-    Cognee's four 100K rounds repeat "the full QA-and-scoring round", so this
-    does the same.
 
     Rounds land under ``<tag>_r<N>`` so each is readable on its own, and the
     pooled file is ``<tag>_rounds.json``. The round standard deviation it
@@ -818,14 +819,10 @@ def run_rounds(
         answered = answer_questions(
             scale=scale,
             ids=ids,
-            top_k=top_k,
-            widen=widen,
-            reader_model=reader_model,
             workers=workers,
             tag=round_tag,
             limit=limit,
             results_dir=results_dir,
-            retrieval=retrieval,
         )
         per_round.append(
             judge_answers(
@@ -833,7 +830,6 @@ def run_rounds(
                 tag=round_tag,
                 judge_model=judge_model,
                 workers=workers,
-                cognee_run=index - 1,
                 results_dir=results_dir,
             )
         )
@@ -867,6 +863,8 @@ def run_rounds(
         "overall_sd": statistics.stdev(overalls) if len(overalls) > 1 else 0.0,
         "overall_min": min(overalls),
         "overall_max": max(overalls),
+        # Pooled the same way, kept in its own keys for the same reason the
+        # per-round summaries keep it in its own keys.
     }
     (results_dir / scale / f"{tag}_rounds.json").write_text(
         json.dumps(pooled, indent=2)
@@ -887,13 +885,14 @@ def run_rounds(
 
 #: Settings carried from a round's summary into the pooled one unchanged.
 _PINNED = (
-    "reader_model",
-    "reader_prompt",
-    "retrieval",
-    "top_k",
-    "widen",
     "react_max_conversation_observation_chars",
     "react_max_observation_chars",
     "react_max_tool_calls",
+    "reader_model",
+    "reader_model_non_reasoning",
     "conversations",
+    # Every round reads the same graphs -- a rebuild between rounds would
+    # already have failed the question-set check -- so the first round's
+    # record describes the pooled number too.
+    "graphs",
 )

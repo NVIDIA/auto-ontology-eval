@@ -2,21 +2,19 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Cognee's BEAM rubric judge, ported.
+"""The parts of judging that are not the instrument's.
 
-Scores one answer at a time against its rubric, the way
-``cognee/eval_framework/beam/eval/metrics/beam_rubric.py`` does: one model call
-per nugget, given the question, the nugget and the response, each verdict
-snapped to 0.0, 0.5 or 1.0 and averaged into the question's score. Every
-ability is scored that way, event ordering included.
+Reaching an endpoint, surviving a dropped connection, and reading a score out
+of whatever JSON-ish text comes back. None of it decides what an answer is
+worth, which is why it is here and not in ``paper/`` beside the prompt and the
+model that do.
 
-Ported rather than written fresh because a number of ours is only comparable to
-cognee's published 0.794 if it came out of the same judge, so
-``prompts/judge/cognee_judge.txt`` is their prompt and the quirks in
-:func:`cognee_judge_nugget` are theirs.
-
-Judging is model calls, so it is the expensive half of a run. At 100K the
-rubrics hold 1,051 nuggets across 400 questions.
+The layering matters in one direction in particular. :func:`with_retry` sits at
+the transport layer, below the point where a verdict is formed, because a
+dropped connection is not a judgement and must not become one. Without the
+retry below it, an endpoint blip would be indistinguishable from an answer
+that failed its rubric, and a long run would quietly accumulate zeros. We
+measured 17 such zeros in one 20-question round during an outage.
 """
 
 from __future__ import annotations
@@ -26,28 +24,26 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any, Protocol
-
-from .prompts import COGNEE_JUDGE_SYSTEM, cognee_judge_prompt
-from .scoring import mean
 
 logger = logging.getLogger(__name__)
 
-#: Cognee's judge model, under the name ``REASONING_ENDPOINT`` serves it by.
-#: The ``azure/`` prefix is also what sends it through ``ChatOpenAI`` rather
-#: than ``ChatNVIDIA``, which matters for a judge whose whole output is JSON.
-#:
-#: Overridable via ``BEAM_JUDGE_MODEL``, but a run judged by anything else is
-#: not on the same instrument as their 0.794 and should not be reported beside
-#: it as though it were.
-DEFAULT_JUDGE_MODEL = "azure/openai/gpt-5"
+__all__ = [
+    "Ask",
+    "JudgeError",
+    "QuestionResult",
+    "Verdict",
+    "make_ask",
+    "parse_verdict",
+    "resolve_judge_model",
+    "with_retry",
+]
 
-#: Upstream admits only these. A model that answers 0.75 is answering a question
-#: the prompt did not ask, but it is still inside the scale, so it is taken at
-#: face value before :func:`snap`. Anything outside [0, 1] is treated as a parse
-#: failure instead.
+#: Upstream admits only these. A model that answers 0.75 is answering a
+#: question the prompt did not ask, but it is still inside the scale, so it is
+#: taken at face value. Anything outside [0, 1] is a parse failure instead.
 _VALID_RANGE = (0.0, 1.0)
 
 _FENCE = re.compile(r"```(?:json)?\s*(\[.*\]|\{.*\})\s*```", re.DOTALL)
@@ -80,7 +76,12 @@ class Verdict:
 
 @dataclass(frozen=True)
 class QuestionResult:
-    """One question's result. *score* is the mean of *verdicts*."""
+    """One question's result.
+
+    *score* is the mean of *verdicts* everywhere except event ordering, where
+    it is the rank correlation. Measured with BEAM's own judge, so it is on
+    the same scale as their published table.
+    """
 
     conversation_id: str
     ability: str
@@ -89,23 +90,39 @@ class QuestionResult:
     score: float
     verdicts: tuple[Verdict, ...]
 
+    #: Rank-correlation detail, on event-ordering questions only.
+    #: ``None`` elsewhere rather than an empty dict, so a row
+    #: that simply was not scored that way is distinguishable from one that was
+    #: and scored zero.
+    ordering: dict[str, float] | None = field(default=None)
+
     def as_row(self) -> tuple[str, str, float]:
         """The triple ``scoring.ability_means`` and ``scoring.overall`` take."""
         return (self.conversation_id, self.ability, self.score)
 
 
+def resolve_judge_model(model: str | None, default: str) -> str:
+    """The judge model a run will actually use.
+
+    ``BEAM_JUDGE_MODEL`` overrides the instrument's own default, but a run
+    judged by anything other than *default* is not on the same instrument as
+    the figure it is being compared to and should not be reported beside it as
+    though it were. The resolved name is recorded on every row for that reason.
+    """
+    return model or os.environ.get("BEAM_JUDGE_MODEL") or default
+
+
 def make_ask(
     *,
-    model: str | None = None,
+    model: str,
     temperature: float = 0.0,
     max_tokens: int = 8192,
 ) -> Ask:
     """Build an :class:`Ask` backed by a real endpoint.
 
-    Defaults to ``BEAM_JUDGE_MODEL`` then :data:`DEFAULT_JUDGE_MODEL`, at
-    temperature 0. Credentials come from the shared ``REASONING_*`` variables
-    via Auto Ontology's client builder, so ``auto_ontology_eval.env.load_env()``
-    has to have run first.
+    Takes a resolved model name rather than a default of its own: the default
+    is the instrument's, and a shared builder quietly supplying one would be a
+    way for a run to be judged by a model nobody chose.
 
     The budget is far above what a verdict needs (a score and a sentence, well
     under 200 tokens) because a reasoning judge spends the same allowance on
@@ -114,13 +131,12 @@ def make_ask(
     exactly that on roughly 1 in 20 questions at 1024.
 
     Imported lazily: the test suite stubs ``auto_ontology`` out entirely, and
-    the scoring half of this module has no use for it.
+    the scoring half of this benchmark has no use for it.
     """
     from auto_ontology.utils.llm_invoke import get_llm_client
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    name = model or os.environ.get("BEAM_JUDGE_MODEL") or DEFAULT_JUDGE_MODEL
-    client = get_llm_client(model=name, temperature=temperature, max_tokens=max_tokens)
+    client = get_llm_client(model=model, temperature=temperature, max_tokens=max_tokens)
 
     def ask(prompt: str, *, system: str | None = None) -> str:
         messages = [HumanMessage(content=prompt)]
@@ -138,14 +154,6 @@ _BACKOFF_SECONDS = 2.0
 
 def with_retry(call: Callable[[], Any]) -> Any:
     """Retry *call* through transient endpoint failures.
-
-    At the transport layer rather than around a verdict, because a dropped
-    connection is not a judgement and must not become one. That distinction is
-    load-bearing for :func:`cognee_judge_nugget`, which by design turns a
-    failure into a real 0.0: without this, an endpoint blip is
-    indistinguishable from a response that failed its rubric, and a long run
-    quietly accumulates zeros. We measured 17 such zeros in one 20-question
-    round during an outage.
 
     Only connection-shaped failures are retried. A refusal, a context-length
     error or a bad model name will fail identically four times, so retrying
@@ -212,7 +220,9 @@ def parse_verdict(text: str) -> tuple[float, str]:
     """Pull ``(score, reason)`` out of a judge reply.
 
     Three fallbacks, loosening in order: the reply as JSON, the first JSON
-    object embedded in it, then a bare regex for the score field. A reply
+    object embedded in it, then a bare regex for the score field. BEAM reaches
+    for ``json_repair`` at the second step; the regex covers the same ground
+    for a two-field object without taking on the dependency, and a reply
     mangled past that point is better raised than guessed at.
     """
     stripped = text.strip()
@@ -244,77 +254,3 @@ def _validate(raw: object) -> float:
     if not _VALID_RANGE[0] <= score <= _VALID_RANGE[1]:
         raise JudgeError(f"score {score} outside {_VALID_RANGE}")
     return score
-
-
-def snap(score: float) -> float:
-    """Collapse a reported score onto Cognee's three levels.
-
-    Theirs rounds to the nearest of 0.0/0.5/1.0 with cuts at 0.25 and 0.75.
-    The prompt asks for one of the three anyway, so this only bites when a
-    judge invents 0.8 or 0.3 -- rare, but it is part of their arithmetic and
-    therefore part of reproducing their number.
-    """
-    if score >= 0.75:
-        return 1.0
-    return 0.5 if score >= 0.25 else 0.0
-
-
-def cognee_judge_nugget(nugget: str, question: str, response: str, ask: Ask) -> Verdict:
-    """Score one nugget the way Cognee scores it.
-
-    Each of these matches ``beam_rubric.py`` rather than our preference:
-
-    * the prompt gets the question;
-    * a system message, ``COGNEE_JUDGE_SYSTEM``;
-    * the score is snapped to three levels by :func:`snap`;
-    * **no retry, and every failure scores 0.0** instead of raising. Their
-      ``_judge_criterion`` catches ``Exception`` and returns ``0.0`` with an
-      ``ERROR:`` reason, and their report says failed questions were not
-      retried.
-
-    That last one silently converts an endpoint hiccup into a real zero, which
-    is a worse default than raising -- an empty reply from a reasoning model
-    out of token budget lands as a confident 0.0. Reproduced because scoring
-    on our error policy would make the number ours instead of theirs; the
-    ``ERROR:`` prefix on the reason is the only trace, and the summary counts
-    them as ``judge_errors``.
-
-    Narrower than theirs in one way: only an unparseable reply or an endpoint
-    failure becomes a 0.0. Theirs catches everything, which would also turn a
-    bug in this harness into a judgement about the answer.
-    """
-    prompt = cognee_judge_prompt(question=question, nugget=nugget, response=response)
-    try:
-        score, reason = parse_verdict(ask(prompt, system=COGNEE_JUDGE_SYSTEM))
-    except Exception as exc:  # noqa: BLE001 - classified immediately below
-        if not (isinstance(exc, JudgeError) or _is_transient(exc)):
-            raise
-        logger.warning("cognee judge failed for %r: %s", nugget[:60], exc)
-        return Verdict(nugget=nugget, score=0.0, reason=f"ERROR: {exc}")
-    return Verdict(nugget=nugget, score=snap(score), reason=reason)
-
-
-def score_question(
-    *,
-    conversation_id: str,
-    ability: str,
-    question: str,
-    response: str,
-    rubric: Sequence[str],
-    ask: Ask,
-) -> QuestionResult:
-    """Score one answer against its rubric: the mean of its nugget verdicts."""
-    if not rubric:
-        raise ValueError(f"{conversation_id}/{ability}: empty rubric")
-
-    verdicts = tuple(
-        cognee_judge_nugget(nugget, question, response, ask) for nugget in rubric
-    )
-    return QuestionResult(
-        conversation_id=conversation_id,
-        ability=ability,
-        question=question,
-        response=response,
-        score=mean(v.score for v in verdicts),
-        verdicts=verdicts,
-    )

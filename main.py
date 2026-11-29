@@ -40,8 +40,8 @@ transcript, and the eval retrieves, answers and scores -- obeying
 side does. Both sets of stage bodies are in this module, side by side, so that
 what the two pipelines share and where they diverge can be read rather than
 inferred. What a benchmark is *scored* with is not here: those settings live
-with the benchmark, BEAM's in ``auto_ontology_eval/beam/cognee/config.py``,
-beside the judge and prompts they belong to.
+with the benchmark, BEAM's in ``auto_ontology_eval/beam/config.py``, beside
+the judge and prompts they belong to.
 
 What the sides do not share is the shape of the measurement: no schema, no
 connectors, no arms, and no NeMo Gym. The Gym arms exist to compare two SQL
@@ -68,9 +68,9 @@ logger = logging.getLogger("pipeline")
 #:
 #: Just the names, so that deciding which pipeline a run belongs to costs
 #: nothing: the setup behind each one lives with its benchmark and is imported
-#: only once the name is known to be here. ``beam/cognee/config.py`` reads
-#: cognee's prompts off disk at import, and a BIRD run should not pay for that
-#: to find out it is not BEAM.
+#: only once the name is known to be here. BEAM's config module reads prompts
+#: off disk at import, and a BIRD run should not pay for that to find out it
+#: is not BEAM.
 CONVERSATION_BENCHMARKS = ("beam",)
 
 
@@ -82,25 +82,25 @@ def is_conversation_benchmark(database_name: str) -> bool:
 def setup_for(database_name: str) -> "PublishedSetup | None":
     """The published setup *database_name* is measured with, or ``None``.
 
-    Each benchmark's settings live in its own directory rather than in a
-    registry here, because they are the benchmark's own: BEAM's are cognee's
-    four choices, next to the judge and the prompts they go with.
+    A benchmark's settings live in its own directory rather than in a registry
+    here, because they are the benchmark's own: BEAM's choices sit next to
+    BEAM's judge and the prompts they belong to.
     """
     if database_name == "beam":
-        from auto_ontology_eval.beam.cognee.config import BEAM
+        from auto_ontology_eval.beam.config import BEAM
 
         return BEAM
     return None
 
 
 if TYPE_CHECKING:
-    from auto_ontology_eval.beam.cognee.config import PublishedSetup
+    from auto_ontology_eval.beam.config import PublishedSetup
 
 # Where each arm's rollouts go: runs/control/ and runs/treatment/.
 RUN_LABEL = {"schema_only": "control", "auto_ontology": "treatment"}
 
 # The --database-name values that route to the conversation stages instead of
-# the SQL ones live in auto_ontology_eval/beam/cognee/config.py: a registry of their own
+# the SQL ones are in CONVERSATION_BENCHMARKS above: a registry of their own
 # rather than entries in gym/tasks.py's DATASETS, because every field of a
 # DatasetSpec -- dialect, db_root -- is meaningless for a transcript.
 
@@ -412,7 +412,7 @@ def stage_benchmark(
 #: way to ask argparse what a group holds is to parse something. A test keeps
 #: it honest, so a flag added below and forgotten here is a failure rather
 #: than a flag that goes quietly unchecked on a SQL run.
-_CONVERSATION_ARGUMENTS = ("scale", "conversations", "retrieval")
+_CONVERSATION_ARGUMENTS = ("scale", "conversations")
 
 
 def benchmark_names() -> str:
@@ -424,19 +424,18 @@ def _add_conversation_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the conversation benchmarks' flags as their own group.
 
     Only the flags that vary between runs: which tier, which transcripts,
-    which arm, where output lands. Everything that defines the measurement is
-    in the benchmark's own config instead, so that forgetting an argument
-    cannot quietly score a run with an instrument no published figure was
-    measured on.
+    where output lands. Everything that defines the measurement is in the
+    benchmark's own config instead, so that forgetting an argument cannot
+    quietly score a run with an instrument no published figure was measured
+    on.
     """
     group = parser.add_argument_group(
         f"Conversation benchmarks ({benchmark_names()} only)",
         "Ingest writes the turns, the semantic stage builds one graph per "
-        "transcript, and the eval retrieves, answers and scores with a rubric "
-        "judge -- the same three stages and skip flags as a SQL run. Which "
-        "judge, which reader, how many turns they see and how many rounds are "
-        "scored are the chosen benchmark's own and are not options here -- see "
-        "auto_ontology_eval/beam/cognee/config.py.",
+        "transcript, and the eval answers with the agent and scores with a "
+        "rubric judge -- the same three stages and skip flags as a SQL run. "
+        "Which judge and how many rounds are scored are the benchmark's own "
+        "and are not options here -- see auto_ontology_eval/beam/config.py.",
     )
     group.add_argument(
         "--scale",
@@ -452,20 +451,6 @@ def _add_conversation_arguments(parser: argparse.ArgumentParser) -> None:
         help="Comma-separated conversation ids to restrict the run to, e.g. '2'. "
         "Defaults to the whole tier. Use it to match a published subset; it is "
         "not a sampling knob, since per-conversation scores span 0.374 here.",
-    )
-    group.add_argument(
-        "--retrieval",
-        default="vector",
-        choices=["vector", "agent"],
-        help="How turns are found. 'vector' is one similarity search over "
-        "turn text, handed to a reader that answers in one call -- the "
-        "baseline, and the arm that matches the published one-retrieval "
-        "protocol. 'agent' hands the question to the ReAct agent with "
-        "conversation search on, which writes its own queries, reads what "
-        "comes back and may search again; it reaches the ontology through "
-        "that tool. It is not comparable with the published figure, which is "
-        "one retrieval and one answer, and it ignores the benchmark's reader "
-        "because the agent is its own (default: vector).",
     )
 
 
@@ -501,9 +486,9 @@ def _reject_conversation_flags(
 
     The group is registered for every run because argparse must know its flags
     before it can parse the name that decides whether they apply. Accepting
-    them silently afterwards is the part worth preventing: ``--retrieval
-    agent`` on a SQL dataset reads as a request to change the arm and changes
-    nothing, so the run looks like a measurement of something it is not.
+    them silently afterwards is the part worth preventing: ``--scale 500K`` on
+    a SQL dataset reads as a request to change the tier and changes nothing,
+    so the run looks like a measurement of something it is not.
 
     The same shape as ``--no-evidence``, which is beaverbench's alone and is
     rejected here rather than ignored downstream.
@@ -584,21 +569,20 @@ def stage_conversation_benchmark(
     concurrency: int = 4,
     limit: int | None,
     conversations: Sequence[str] | None = None,
-    retrieval: str = "vector",
     results_dir: Path | None = None,
 ) -> None:
     """Answer the benchmark's probing questions, then score them.
 
-    One call per round, each retrieving, reading and judging; the score is the
-    mean. ``run_rounds`` does both halves itself, including at ``rounds=1``, so
+    One call per round, each answering and judging; the score is the mean.
+    ``run_rounds`` does both halves itself, including at ``rounds=1``, so
     there is nothing here to split them apart for.
 
-    *setup* carries the judge, the reader, the retrieval budget and the number
-    of rounds the chosen benchmark was published with, so the result can be put
-    beside a published figure rather than standing alone -- 0.79 is the bar.
-    None of it is a flag, for the same reason the SQL side keeps its result
-    comparison in ``exec_match.matcher_for``: scoring a run with the wrong
-    instrument should not be something a command line can do.
+    *setup* carries the judge and the number of rounds the benchmark was
+    published with, so the result can be put beside a published figure rather
+    than standing alone -- 0.358 is the bar. Neither is a flag, for the same
+    reason the SQL side keeps its result comparison in
+    ``exec_match.matcher_for``: scoring a run with the wrong instrument should
+    not be something a command line can do.
 
     *conversations* restricts the run to some of the tier's transcripts. It is
     for matching a published subset, not for sampling: single-conversation
@@ -610,18 +594,15 @@ def stage_conversation_benchmark(
     if results_dir is None:
         results_dir = RESULTS_DIR
 
-    _banner(3, f"BEAM, {setup.rounds} round(s) ({scale})")
+    _banner(3, f"{setup.name}, {setup.rounds} round(s) ({scale})")
     run_rounds(
         scale=scale,
         rounds=setup.rounds,
-        tag=retrieval,
+        tag="agent",
         ids=conversations,
-        top_k=setup.top_k,
-        reader_model=setup.reader_model,
         judge_model=setup.judge_model,
         workers=concurrency,
         limit=limit,
-        retrieval=retrieval,
         results_dir=results_dir,
     )
 
@@ -641,8 +622,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "Selects datasets/<name>/evaluation.json; per-question db_id routes the "
         f"connector. The conversation benchmarks are {benchmark_names()}, which "
         "take the --scale and other options below instead; each names its own "
-        "judge, reader and retrieval budget in auto_ontology_eval/beam/cognee/config.py "
-        "rather than taking them from here.",
+        "judge and rounds in auto_ontology_eval/beam/config.py rather than "
+        "taking them from here.",
     )
     parser.add_argument(
         "--skip-ingest", action="store_true", help="Skip the ingest stage."
@@ -821,7 +802,6 @@ def main(argv: list[str] | None = None) -> None:
                 results_dir=Path(args.run_dir) if args.run_dir else None,
                 limit=args.limit,
                 conversations=conversations,
-                retrieval=args.retrieval,
             )
         return
 

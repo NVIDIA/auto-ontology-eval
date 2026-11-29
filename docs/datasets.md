@@ -111,6 +111,7 @@ rather than with the code.
 ### BEAM
 
 Synthetic and two-party: one user, one assistant, across sittings. Scored the
-way cognee scored it, against their published **0.794** — their judge prompt,
-judge model and four rounds — so none of those is a command-line flag. See
-[`auto_ontology_eval/beam/cognee/config.py`](../auto_ontology_eval/beam/cognee/config.py).
+way the paper scored it, against the **0.358** their own memory system reached
+at 100K — their judge prompt, the judge model their code hardcodes and a
+single pass — so none of those is a command-line flag. See
+[`auto_ontology_eval/beam/config.py`](../auto_ontology_eval/beam/config.py).
