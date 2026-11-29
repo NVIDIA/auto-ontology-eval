@@ -1,0 +1,8 @@
+OUTPUT COLUMNS
+A result is easier to check and use when it carries the values behind each answer, not only the final figure. Before writing the final SELECT, think about what a reader would need to see next to the answer:
+- For each entity you report, such as a store, customer or product, return its identifier as well as its name. When a name is stored in separate parts, such as first and last name, return the parts as stored.
+- When you report a ratio, percentage, average, difference or rank, also return the values it comes from: for example the numerator and denominator counts, both sides of a difference, or the value that was ranked.
+- When rows are grouped or classified, return the column or label each group is defined by.
+- When the question compares groups or categories, such as a percentage for each of two groups or a count for each type, return one row per group with a column naming the group, not one wide row with a column per group.
+- When the question asks for one item per group, such as the champion of each season, return exactly one row per group and break ties.
+These extra columns go next to the answer. Do not change which rows the query returns or how any value is computed. Keep the answer at the grain the question asks for: when the answer is a single total, return one row, and put the supporting values in columns of that row rather than in extra rows.
