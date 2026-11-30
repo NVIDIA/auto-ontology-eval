@@ -76,4 +76,4 @@ for retrieval.
 
 For BIRD, the repository's own descriptions and analyses live in
 `inputs/annotations/` and take precedence over the downloaded dataset's copies;
-see [the ingestion guide](../ontology_sql_eval/ingestion/README.md).
+see [the ingestion guide](../auto_ontology_eval/ingestion/README.md).

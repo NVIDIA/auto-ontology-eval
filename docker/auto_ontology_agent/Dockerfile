@@ -25,7 +25,7 @@ WORKDIR /opt/auto-ontology-eval
 COPY pyproject.toml uv.lock .python-version README.md LICENSE ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY main.py ./
-COPY ontology_sql_eval ./ontology_sql_eval
+COPY auto_ontology_eval ./auto_ontology_eval
 COPY scripts ./scripts
 COPY inputs ./inputs
 COPY datasets/bird ./datasets/bird

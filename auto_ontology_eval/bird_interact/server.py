@@ -28,9 +28,9 @@ from pydantic import BaseModel
 # the one process that runs auto_ontology.retrieval code without it, so Auto Ontology/.env was
 # previously never read here.
 #
-# BIRD_INTERACT itself is this repo's own master flag (ontology_sql_eval.env),
+# BIRD_INTERACT itself is this repo's own master flag (auto_ontology_eval.env),
 # not Auto Ontology's — Auto Ontology just provides the flags it cascades onto.
-from ontology_sql_eval.env import load_env
+from auto_ontology_eval.env import load_env
 
 load_env()
 
@@ -105,7 +105,7 @@ async def lifespan(app: FastAPI):
         get_data_objects_retriever,
         get_semantic_objects_retriever,
     )
-    from ontology_sql_eval.ingestion.ingest import database_name_for, create_connector
+    from auto_ontology_eval.ingestion.ingest import database_name_for, create_connector
 
     logger.info("[startup] loading retrievers...")
     _DATA_RETRIEVER = get_data_objects_retriever()

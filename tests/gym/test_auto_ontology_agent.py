@@ -25,7 +25,10 @@ from nemo_gym.sandbox import (
     SandboxExecResult,
     SandboxSpec,
 )
-from ontology_sql_eval.gym.react_runner import MODEL_SERVER_API_KEY, episode_environment
+from auto_ontology_eval.gym.react_runner import (
+    MODEL_SERVER_API_KEY,
+    episode_environment,
+)
 from responses_api_agents.auto_ontology_agent import app as agent_app
 from responses_api_agents.auto_ontology_agent.app import (
     START_CATALOG,

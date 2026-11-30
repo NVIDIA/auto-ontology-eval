@@ -4,7 +4,7 @@
 
 """Run one Auto Ontology ReAct episode, inside the Auto Ontology agent's sandbox.
 
-    python -m ontology_sql_eval.gym.react_runner TASK_JSON RESULT_JSON
+    python -m auto_ontology_eval.gym.react_runner TASK_JSON RESULT_JSON
 
 The Auto Ontology Agent Server (``responses_api_agents/auto_ontology_agent``)
 writes TASK_JSON into the sandbox and starts this module there. The sandbox's
@@ -50,7 +50,7 @@ def run(task: dict[str, Any]) -> dict[str, Any]:
     """Answer the task's question with one ReAct episode."""
     os.environ.update(episode_environment(task))
 
-    from ontology_sql_eval.env import load_env
+    from auto_ontology_eval.env import load_env
 
     load_env()
 

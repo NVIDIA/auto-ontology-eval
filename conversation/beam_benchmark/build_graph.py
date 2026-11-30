@@ -67,7 +67,7 @@ def main() -> int:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    from ontology_sql_eval.env import load_env
+    from auto_ontology_eval.env import load_env
 
     from conversation.beam_benchmark.run import scope_for
 

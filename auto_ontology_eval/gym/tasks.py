@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
-from ontology_sql_eval.paths import DATASETS_DIR
-from ontology_sql_eval.gym.ddl import (
+from auto_ontology_eval.paths import DATASETS_DIR
+from auto_ontology_eval.gym.ddl import (
     column_description_block,
     mysql_schema_dump,
     postgres_schema_dump,

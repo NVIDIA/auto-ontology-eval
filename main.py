@@ -95,7 +95,7 @@ def stage_ingest(benchmark_name: str) -> None:
             "    CONNECTION_STRINGS=postgresql://user:password@host:5432/wideworldimporters"
         )
 
-    from ontology_sql_eval.ingestion.ingest import run_ingest
+    from auto_ontology_eval.ingestion.ingest import run_ingest
 
     for i, connection_string in enumerate(connection_strings, start=1):
         logger.info(
@@ -117,11 +117,11 @@ def stage_semantic(benchmark_name: str) -> None:
     a fallback when no connection strings are configured.
     """
     _banner(2, "Semantic compile (ingestion.semantic)")
-    from ontology_sql_eval.ingestion.semantic import run_semantic
+    from auto_ontology_eval.ingestion.semantic import run_semantic
 
     connection_strings = _connection_strings()
     if connection_strings:
-        from ontology_sql_eval.ingestion.ingest import database_name_for
+        from auto_ontology_eval.ingestion.ingest import database_name_for
 
         for i, connection_string in enumerate(connection_strings, start=1):
             database_name = database_name_for(connection_string)
@@ -256,8 +256,8 @@ def stage_benchmark(
     *evidence* ``False`` leaves each question's evidence out of both arms, as
     the BEAVER leaderboard's Setting 0 does.
     """
-    from ontology_sql_eval.gym.compare import compare
-    from ontology_sql_eval.gym.tasks import (
+    from auto_ontology_eval.gym.compare import compare
+    from auto_ontology_eval.gym.tasks import (
         DATASETS,
         SERVER_FOR_ARM,
         build_records,
@@ -363,7 +363,7 @@ def stage_benchmark(
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="ontology-sql-eval-pipeline",
+        prog="auto-ontology-eval-pipeline",
         description=(
             "Run the full evaluation pipeline: ingest -> semantic compile -> "
             "NeMo Gym benchmark."
@@ -489,7 +489,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Checked here, not when the tasks are built: that comes after the ingest
     # and the semantic compile.
     if args.no_evidence:
-        from ontology_sql_eval.gym.tasks import EVIDENCE_OPTIONAL
+        from auto_ontology_eval.gym.tasks import EVIDENCE_OPTIONAL
 
         if args.database_name not in EVIDENCE_OPTIONAL:
             only = ", ".join(sorted(EVIDENCE_OPTIONAL))
@@ -506,12 +506,12 @@ def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     database_name = args.database_name
 
-    from ontology_sql_eval.env import load_env
+    from auto_ontology_eval.env import load_env
 
     load_env()
 
     if not args.skip_migrate:
-        from ontology_sql_eval.catalog_migrations import ensure_current
+        from auto_ontology_eval.catalog_migrations import ensure_current
 
         ensure_current()
 

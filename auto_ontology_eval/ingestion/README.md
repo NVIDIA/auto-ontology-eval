@@ -17,10 +17,10 @@ read from beside that database: `datasets/<benchmark>/dev/<database_name>/` when
 ## Run
 
 ```bash
-uv run python -m ontology_sql_eval.ingestion.ingest
-uv run python -m ontology_sql_eval.ingestion.ingest --benchmark-name bird
-uv run python -m ontology_sql_eval.ingestion.apply_enrichment --database-name kdc_ca1
-uv run python -m ontology_sql_eval.ingestion.semantic --database-name <database_name>
+uv run python -m auto_ontology_eval.ingestion.ingest
+uv run python -m auto_ontology_eval.ingestion.ingest --benchmark-name bird
+uv run python -m auto_ontology_eval.ingestion.apply_enrichment --database-name kdc_ca1
+uv run python -m auto_ontology_eval.ingestion.semantic --database-name <database_name>
 ```
 
 ## Apply enrichment without re-ingesting
@@ -30,7 +30,7 @@ the application PostgreSQL catalog. It reads `datasets/<database_name>/metadata.
 `custom_analyses.json`, and `glossary_and_prompts.json`.
 
 ```bash
-uv run python -m ontology_sql_eval.ingestion.apply_enrichment \
+uv run python -m auto_ontology_eval.ingestion.apply_enrichment \
   --database-name kdc_ca1
 ```
 
@@ -59,8 +59,8 @@ The set this repo ships for BIRD covers all 11 Dev databases, so the two command
 below are all it takes:
 
 ```bash
-uv run python -m ontology_sql_eval.ingestion.ingest --benchmark-name bird
-uv run python -m ontology_sql_eval.ingestion.semantic --benchmark-name bird
+uv run python -m auto_ontology_eval.ingestion.ingest --benchmark-name bird
+uv run python -m auto_ontology_eval.ingestion.semantic --benchmark-name bird
 ```
 
 `--benchmark-name` is what names the `inputs/annotations/` subfolder. Omit it and every

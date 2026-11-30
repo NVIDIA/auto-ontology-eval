@@ -58,8 +58,8 @@ use it. The analyses go in during ingest, which is where analyses always come fr
 semantic compile, since half of them belong to ColumnAttribute nodes that do not
 exist until it runs, so the compile applies them automatically::
 
-    python -m ontology_sql_eval.ingestion.ingest --benchmark-name bird
-    python -m ontology_sql_eval.ingestion.semantic --benchmark-name bird
+    python -m auto_ontology_eval.ingestion.ingest --benchmark-name bird
+    python -m auto_ontology_eval.ingestion.semantic --benchmark-name bird
 
 Re-run the semantic command after editing the saved set to push the edit into
 the catalog and vector store; the compile itself only revisits tables that have
@@ -81,8 +81,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ontology_sql_eval.paths import ANNOTATIONS_DIR as ANNOTATIONS_SUBDIR
-from ontology_sql_eval.paths import DATASETS_DIR, REPO_ROOT
+from auto_ontology_eval.paths import ANNOTATIONS_DIR as ANNOTATIONS_SUBDIR
+from auto_ontology_eval.paths import DATASETS_DIR, REPO_ROOT
 
 if TYPE_CHECKING:
     from auto_ontology.utils.embedding import EmbedParams

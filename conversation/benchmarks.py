@@ -35,7 +35,7 @@ class BenchmarkSpec:
     which is why none of them is a flag. The fields we do vary between runs --
     which arm retrieves, how many rounds, where output lands -- stay on the
     command line, in the same way the SQL side keeps ``--arm`` and ``--limit``
-    while keeping the evaluator in :mod:`ontology_sql_eval.gym.exec_match`.
+    while keeping the evaluator in :mod:`auto_ontology_eval.gym.exec_match`.
     """
 
     name: str
