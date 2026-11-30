@@ -6,3 +6,6 @@ A result is easier to check and use when it carries the values behind each answe
 - When the question compares groups or categories, such as a percentage for each of two groups or a count for each type, return one row per group with a column naming the group, not one wide row with a column per group.
 - When the question asks for one item per group, such as the champion of each season, return exactly one row per group and break ties.
 These extra columns go next to the answer. Do not change which rows the query returns or how any value is computed. Keep the answer at the grain the question asks for: when the answer is a single total, return one row, and put the supporting values in columns of that row rather than in extra rows.
+
+STORED VALUES VERSUS DEFINITIONS
+When the question or its evidence defines how to compute something, such as a label, a category, a flag or a total, and a stored table or column seems to hold it already, do not assume the stored one applies that definition. Compute it both ways with run_sql, from the stored column and from the tables the definition names, and compare. If they disagree, follow the definition.
