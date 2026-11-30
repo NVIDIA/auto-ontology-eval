@@ -17,7 +17,7 @@ dependencies = [
     # ReAct agent and NVIDIA/auto-ontology#543 (the openai version nemo-gym
     # pins), plus the SQL conventions block, ReAct skills and FK resolution
     # this branch's runs use.
-    "auto-ontology-server @ git+https://github.com/NVIDIA/auto-ontology.git@92b092f9bb33c28558d8700e2675188e64ac6de2",
+    "auto-ontology-server @ git+https://github.com/NVIDIA/auto-ontology.git@cc04f7ed5db6032e07449ebde095fefc235d8053",
     # Imported directly by bird_interact/bird_interact_http.py. Also reachable
     # transitively through Auto Ontology, but not as part of its contract.
     "sqlglot>=30.12.0",
