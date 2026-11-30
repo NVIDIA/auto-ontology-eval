@@ -27,7 +27,7 @@ Environment Server (single_agent_turn)
   the BIRD dev databases and a catalog that is already ingested and compiled.
   Episodes do not share state.
 - **The agent's process imports only NeMo Gym.** Auto Ontology runs in the
-  sandbox (`ontology_sql_eval/gym/react_runner.py`).
+  sandbox (`auto_ontology_eval/gym/react_runner.py`).
 - **The episode is Auto Ontology's own.** The runner calls `run_episode` as
   Auto Ontology's `ReactSQLAgent` does, with SQL answers only, the question as
   asked, and the evidence apart. The agent ignores the activation's prompt.

@@ -4,7 +4,7 @@
 
 """Compare two arms' Gym rollouts and report the ontology delta.
 
-    python -m ontology_sql_eval.gym.compare \
+    python -m auto_ontology_eval.gym.compare \
         --control  runs/control/bird.jsonl \
         --treatment runs/treatment/bird.jsonl
 
@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ontology_sql_eval.gym.exec_match import UNUSABLE_FAILURES
+from auto_ontology_eval.gym.exec_match import UNUSABLE_FAILURES
 
 HEALTH_THRESHOLD = 0.05
 

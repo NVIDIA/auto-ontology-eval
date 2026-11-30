@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from nemo_gym.server_utils import ServerClient
 
-from ontology_sql_eval.gym.exec_match import FailureCode
+from auto_ontology_eval.gym.exec_match import FailureCode
 from resources_servers.schema_only_sql.app import (
     SchemaOnlySqlResourcesServer,
     SchemaOnlySqlResourcesServerConfig,

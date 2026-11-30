@@ -104,7 +104,7 @@ def make_ask(
 
     Defaults to ``BEAM_JUDGE_MODEL`` then :data:`DEFAULT_JUDGE_MODEL`, at
     temperature 0. Credentials come from the shared ``REASONING_*`` variables
-    via Auto Ontology's client builder, so ``ontology_sql_eval.env.load_env()``
+    via Auto Ontology's client builder, so ``auto_ontology_eval.env.load_env()``
     has to have run first.
 
     The budget is far above what a verdict needs (a score and a sentence, well

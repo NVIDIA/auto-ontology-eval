@@ -8,16 +8,16 @@ Thin in-process wrapper around Auto Ontology's ``run_semantic_compilation`` (the
 routine as ``python -m auto_ontology.semantic``) so it can be imported, called, and
 stepped through in a debugger without spawning a subprocess.
 
-Run after :mod:`ontology_sql_eval.ingestion.ingest` has populated the schema
+Run after :mod:`auto_ontology_eval.ingestion.ingest` has populated the schema
 catalog and embeddings. Compile a single database, or omit ``--database-name``
 to compile every database in ``CONNECTION_STRINGS`` (same source as ingest)::
 
-    uv run python -m ontology_sql_eval.ingestion.semantic                            # all CONNECTION_STRINGS
-    uv run python -m ontology_sql_eval.ingestion.semantic --database-name <name>     # a single database
+    uv run python -m auto_ontology_eval.ingestion.semantic                            # all CONNECTION_STRINGS
+    uv run python -m auto_ontology_eval.ingestion.semantic --database-name <name>     # a single database
 
 When ``inputs/annotations/<dataset>/semantic_descriptions.csv`` exists, each database
 is automatically finished with its saved column and attribute descriptions.
-See :mod:`ontology_sql_eval.ingestion.enrich_graph`.
+See :mod:`auto_ontology_eval.ingestion.enrich_graph`.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import argparse
 import logging
 import os
 
-from ontology_sql_eval.env import load_env
+from auto_ontology_eval.env import load_env
 
 # ruff: noqa: E402 - Auto Ontology imports must follow environment bootstrap.
 # Load this repository's environment before importing Auto Ontology modules that read it,
@@ -35,7 +35,7 @@ load_env()
 
 from auto_ontology.semantic.compile import run_semantic_compilation  # noqa: E402
 
-from ontology_sql_eval.ingestion.enrich_graph import (  # noqa: E402
+from auto_ontology_eval.ingestion.enrich_graph import (  # noqa: E402
     apply_saved_descriptions,
 )
 
@@ -52,11 +52,11 @@ def run_semantic(
     taxonomy, embeddings, semantic FK edges, SqlAttribute suggestions) but
     without spawning a subprocess, so it can be stepped through in a debugger.
     Requires the schema catalog and embeddings to already exist (i.e. run
-    :func:`ontology_sql_eval.ingestion.ingest.run_ingest` first).
+    :func:`auto_ontology_eval.ingestion.ingest.run_ingest` first).
 
     Saved column and attribute descriptions are written over freshly compiled
     ones when an annotation file exists — see
-    :func:`ontology_sql_eval.ingestion.enrich_graph.apply_saved_descriptions`. Here
+    :func:`auto_ontology_eval.ingestion.enrich_graph.apply_saved_descriptions`. Here
     is the earliest they can be applied: the ColumnAttribute nodes half of them
     belong to are what the compile creates. (Custom analyses need no such wait and
     are ingested during ingest.)
@@ -72,7 +72,7 @@ def run_semantic(
 
 def database_names_from_env() -> list[str]:
     """Resolve database names from ``CONNECTION_STRINGS`` (same source as ingest)."""
-    from ontology_sql_eval.ingestion.ingest import database_name_for
+    from auto_ontology_eval.ingestion.ingest import database_name_for
 
     connection_strings = [
         s.strip()
@@ -84,7 +84,7 @@ def database_names_from_env() -> list[str]:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="ontology-sql-eval-semantic",
+        prog="auto-ontology-eval-semantic",
         description="Compile the semantic layer for a database (Term/ColumnAttribute "
         "taxonomy, embeddings, semantic FK edges, SqlAttribute suggestions).",
     )

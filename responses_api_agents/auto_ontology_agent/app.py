@@ -10,7 +10,7 @@ once. At the seed this server starts a sandbox from the Auto Ontology image
 (Auto Ontology, the source databases and the catalog; see
 ``docker/auto_ontology_agent``) and starts the catalog's Postgres in it. At
 the activation it runs one ReAct episode there
-(``ontology_sql_eval.gym.react_runner``) and answers with the submitted query
+(``auto_ontology_eval.gym.react_runner``) and answers with the submitted query
 in a fenced ``sql`` block, which the benchmark's Resources Server grades. At
 the close it stops the sandbox.
 

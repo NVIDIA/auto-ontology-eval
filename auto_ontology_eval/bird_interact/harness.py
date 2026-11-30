@@ -22,7 +22,7 @@ from pathlib import Path
 
 import httpx
 
-from ontology_sql_eval.paths import REPO_ROOT
+from auto_ontology_eval.paths import REPO_ROOT
 
 
 def load_env(dotenv_path: Path) -> dict[str, str]:
@@ -61,7 +61,7 @@ def post(url: str, payload: dict, timeout: float = 120.0) -> dict:
 def start_auto_ontology_adapter(
     port: int, log_path: Path | None = None
 ) -> subprocess.Popen:
-    """Serve ``ontology_sql_eval.bird_interact.server`` on *port* with the repo's ``.env``.
+    """Serve ``auto_ontology_eval.bird_interact.server`` on *port* with the repo's ``.env``.
 
     Output goes to *log_path* when given, otherwise to this process's terminal.
     """
@@ -73,7 +73,7 @@ def start_auto_ontology_adapter(
             sys.executable,
             "-m",
             "uvicorn",
-            "ontology_sql_eval.bird_interact.server:app",
+            "auto_ontology_eval.bird_interact.server:app",
             "--host",
             "127.0.0.1",
             "--port",

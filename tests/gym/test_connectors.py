@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from ontology_sql_eval.gym.connectors import connector_for
+from auto_ontology_eval.gym.connectors import connector_for
 
 
 def test_an_exact_name_wins() -> None:

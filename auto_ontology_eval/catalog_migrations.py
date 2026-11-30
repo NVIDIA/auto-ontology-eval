@@ -24,7 +24,7 @@ import subprocess
 from importlib.metadata import distribution
 from pathlib import Path
 
-from ontology_sql_eval.paths import REPO_ROOT
+from auto_ontology_eval.paths import REPO_ROOT
 
 logger = logging.getLogger(__name__)
 

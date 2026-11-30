@@ -6,4 +6,4 @@
 # Run one ReAct episode: run-episode TASK_JSON RESULT_JSON.
 set -euo pipefail
 cd /opt/auto-ontology-eval
-exec .venv/bin/python -m ontology_sql_eval.gym.react_runner "$@"
+exec .venv/bin/python -m auto_ontology_eval.gym.react_runner "$@"

@@ -11,8 +11,8 @@ instead of Auto Ontology's copy.
 Run after the Postgres catalog + pgvector services are up (see Auto Ontology's
 ``docker-compose.yml``) and ``CONNECTION_STRINGS`` points at the source DB::
 
-    uv run python -m ontology_sql_eval.ingestion.ingest
-    uv run python -m ontology_sql_eval.ingestion.ingest \\
+    uv run python -m auto_ontology_eval.ingestion.ingest
+    uv run python -m auto_ontology_eval.ingestion.ingest \\
       --benchmark-name bird
 """
 
@@ -23,7 +23,7 @@ import logging
 import os
 from contextlib import nullcontext
 
-from ontology_sql_eval.env import load_env
+from auto_ontology_eval.env import load_env
 
 # ruff: noqa: E402 - Auto Ontology imports must follow environment bootstrap.
 # Load this repository's environment before importing Auto Ontology modules that
@@ -38,7 +38,7 @@ from auto_ontology.utils.embedding import batch_embed_chunks
 from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
 from auto_ontology.vdb import get_data_vdb, get_semantic_vdb  # noqa: E402
 from auto_ontology.vdb.records import to_vdb_records  # noqa: E402
-from ontology_sql_eval.ingestion.enrich_graph import (  # noqa: E402
+from auto_ontology_eval.ingestion.enrich_graph import (  # noqa: E402
     add_custom_analyses,
     apply_metadata,
 )
