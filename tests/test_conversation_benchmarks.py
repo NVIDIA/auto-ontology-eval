@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import argparse
+import sys
+import threading
+import types
 
 import pytest
 
@@ -158,9 +161,74 @@ def test_conversations_limit_the_semantic_stage_too(
     assert calls == [
         (
             "stage_conversation_semantic",
-            {"setup": BEAM, "scale": "100K", "ids": ["2", "5"]},
+            {"setup": BEAM, "scale": "100K", "ids": ["2", "5"], "workers": 1},
         )
     ]
+
+
+def test_graphs_are_built_one_at_a_time_unless_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One is the default because every build is a long run of model calls, and
+    the endpoint's rate limit is the thing that breaks first.
+    """
+    calls = _run(monkeypatch, "--skip-ingest", "--skip-eval")
+    assert calls[0][1]["workers"] == 1
+
+    calls = _run(monkeypatch, "--semantic-workers", "6", "--skip-ingest", "--skip-eval")
+    assert calls[0][1]["workers"] == 6
+
+
+def _stub_builder(monkeypatch: pytest.MonkeyPatch, build) -> None:
+    """Stand in for the library-backed build, which the stage imports lazily."""
+    module = types.ModuleType("auto_ontology_eval.ingestion.conversation_semantic")
+    module.run_conversation_semantic = build
+    monkeypatch.setitem(
+        sys.modules, "auto_ontology_eval.ingestion.conversation_semantic", module
+    )
+
+
+def test_transcripts_are_built_at_the_same_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Separate transcripts share nothing -- own scope, own graph, own wipe --
+    so the hours are spent in parallel rather than end to end.
+
+    A barrier rather than a timing comparison: three builds that are really
+    sequential cannot all reach it, so this fails outright instead of
+    occasionally.
+    """
+    barrier = threading.Barrier(3, timeout=10)
+
+    def build(corpus: str, conversation_id: str, scale: str):
+        barrier.wait()
+        return types.SimpleNamespace(
+            conversation_id=conversation_id, nodes=1, knowledge_edges=1, seconds=0.0
+        )
+
+    _stub_builder(monkeypatch, build)
+    main.stage_conversation_semantic(
+        setup=BEAM, scale="500K", ids=["1", "2", "3"], workers=3
+    )
+
+
+def test_a_build_that_fails_fails_the_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counting it instead would report a finished stage with a transcript that
+    has no graph, and the eval would then read whatever was in that scope.
+    """
+
+    def build(corpus: str, conversation_id: str, scale: str):
+        if conversation_id == "2":
+            raise RuntimeError("extraction failed on window 7 of 197")
+        return types.SimpleNamespace(
+            conversation_id=conversation_id, nodes=1, knowledge_edges=1, seconds=0.0
+        )
+
+    _stub_builder(monkeypatch, build)
+    with pytest.raises(RuntimeError, match="window 7"):
+        main.stage_conversation_semantic(
+            setup=BEAM, scale="500K", ids=["1", "2", "3"], workers=3
+        )
 
 
 def test_the_three_stages_run_in_order(monkeypatch: pytest.MonkeyPatch) -> None:

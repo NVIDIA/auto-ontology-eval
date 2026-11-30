@@ -59,6 +59,7 @@ import logging
 import os
 import subprocess
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -524,7 +525,11 @@ def stage_conversation_ingest(
 
 
 def stage_conversation_semantic(
-    *, setup: "PublishedSetup", scale: str, ids: Sequence[str] | None = None
+    *,
+    setup: "PublishedSetup",
+    scale: str,
+    ids: Sequence[str] | None = None,
+    workers: int = 1,
 ) -> None:
     """Build one semantic graph per transcript, over the turns just ingested.
 
@@ -537,6 +542,14 @@ def stage_conversation_semantic(
     expensive stage here as it is on the SQL side -- tens of minutes per
     transcript -- so ``--skip-semantic`` is the flag to reach for when the
     graphs are already built and only the reading changed.
+
+    *workers* builds that many transcripts at once. One transcript is the unit
+    that can be parallelised and the window is not: inside a build, each window
+    is shown the nodes the earlier ones found so it can reuse a name rather
+    than invent a fourth spelling, so those calls are sequential by design.
+    Separate transcripts share nothing -- their own scope, their own graph,
+    their own wipe -- so the only cost of raising this is the request rate the
+    model endpoint sees.
     """
     _banner(2, f"Semantic compile (conversation graphs, {setup.corpus} {scale})")
     from auto_ontology_eval.beam.run import conversation_ids
@@ -545,13 +558,8 @@ def stage_conversation_semantic(
     )
 
     targets = list(ids) if ids is not None else conversation_ids(scale)
-    for position, conversation_id in enumerate(targets, start=1):
-        logger.info(
-            "Building graph %d/%d: conversation %s",
-            position,
-            len(targets),
-            conversation_id,
-        )
+
+    def build(conversation_id: str) -> None:
         result = run_conversation_semantic(setup.corpus, conversation_id, scale)
         logger.info(
             "conversation %s: %d nodes, %d knowledge edges, %.0fs",
@@ -560,6 +568,29 @@ def stage_conversation_semantic(
             result.knowledge_edges,
             result.seconds,
         )
+
+    if workers <= 1:
+        for position, conversation_id in enumerate(targets, start=1):
+            logger.info(
+                "Building graph %d/%d: conversation %s",
+                position,
+                len(targets),
+                conversation_id,
+            )
+            build(conversation_id)
+        return
+
+    logger.info("Building %d graph(s), %d at a time", len(targets), workers)
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(build, c): c for c in targets}
+        for future in as_completed(futures):
+            # Raised rather than counted: a stage that reports success while a
+            # transcript has no graph would send the eval at whatever the last
+            # build left in that scope.
+            future.result()
+            done += 1
+            logger.info("Built %d/%d", done, len(targets))
 
 
 def stage_conversation_benchmark(
@@ -651,6 +682,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Concurrency for each benchmark arm (default: 1). Size it against "
             "the model endpoint's rate limit, not CPU."
+        ),
+    )
+    parser.add_argument(
+        "--semantic-workers",
+        type=int,
+        default=1,
+        help=(
+            "How many conversation graphs to build at once (default: 1). One "
+            "transcript is the unit: the windows inside a build must stay "
+            "sequential so later ones can reuse the names earlier ones found. "
+            "Size it against the model endpoint's rate limit, not CPU."
         ),
     )
     parser.add_argument(
@@ -787,7 +829,10 @@ def main(argv: list[str] | None = None) -> None:
             )
         if not args.skip_semantic:
             stage_conversation_semantic(
-                setup=setup, scale=args.scale, ids=conversations
+                setup=setup,
+                scale=args.scale,
+                ids=conversations,
+                workers=args.semantic_workers,
             )
         if not args.skip_eval:
             stage_conversation_benchmark(
