@@ -205,7 +205,7 @@ wheels = [
 [[package]]
 name = "auto-ontology-server"
 version = "1.3.0"
-source = { git = "https://github.com/NVIDIA/auto-ontology.git?rev=cc04f7ed5db6032e07449ebde095fefc235d8053#cc04f7ed5db6032e07449ebde095fefc235d8053" }
+source = { git = "https://github.com/NVIDIA/auto-ontology.git?rev=ab659cd5c3a88276ce0623ef3ba2e91b6a40b5a0#ab659cd5c3a88276ce0623ef3ba2e91b6a40b5a0" }
 dependencies = [
     { name = "alembic" },
     { name = "apache-ossie-nvidia-auto-ontology" },
@@ -239,7 +239,7 @@ dependencies = [
     { name = "requests" },
     { name = "snowflake-connector-python" },
     { name = "sqlalchemy" },
-    { name = "sqlglot" },
+    { name = "sqlglot", extra = ["c"] },
     { name = "thrift" },
     { name = "thrift-sasl" },
     { name = "tqdm" },
@@ -1584,7 +1584,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "auto-ontology-server", git = "https://github.com/NVIDIA/auto-ontology.git?rev=cc04f7ed5db6032e07449ebde095fefc235d8053" },
+    { name = "auto-ontology-server", git = "https://github.com/NVIDIA/auto-ontology.git?rev=ab659cd5c3a88276ce0623ef3ba2e91b6a40b5a0" },
     { name = "datasets", specifier = ">=5.0.1" },
     { name = "huggingface-hub", specifier = ">=1.28.0" },
     { name = "matplotlib", specifier = ">=3.11.1" },
@@ -2475,6 +2475,26 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/94/e0/db58fbf2527426758dc1e862ce538736978e100e4e78fc9657e9661826ee/sqlglot-30.22.0.tar.gz", hash = "sha256:ec4b83ca8236ea8867f574a382dc15ce35b071c977fecfcc66482d9a3f500661", size = 6088770, upload-time = "2026-10-09T16:09:01.04Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b4/4c/b8474b02b572d9c7a2903e364335d566d52b6128b834b92a7cdfe5597823/sqlglot-30.22.0-py3-none-any.whl", hash = "sha256:90aa461490fcd95d14ec3842a97506ae20f6d3e9313307ad31be793d479cca65", size = 777816, upload-time = "2026-10-09T16:08:59.07Z" },
+]
+
+[package.optional-dependencies]
+c = [
+    { name = "sqlglotc" },
+]
+
+[[package]]
+name = "sqlglotc"
+version = "30.22.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "sqlglot" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a6/ff/8cba0819493de02c460e1584a98df088231fc970b141e04205a93ddbaf71/sqlglotc-30.22.0.tar.gz", hash = "sha256:c0df3d87f16436b8aaaa96e1f446d009e636b819411d5320b85fc315d85891c3", size = 531858, upload-time = "2026-10-09T16:08:10.052Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/38/5a/87109718bbd0877dd0c4b5d3492c6139cc2265f5758eb5698de68777c485/sqlglotc-30.22.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:017fd917c757badfafa24d1da652f1e32f0dc93106601edfd8ed36b7d294de6d", size = 33321837, upload-time = "2026-10-09T16:07:39.083Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/c6/fe89d8d2951a76a2965261e3569700824db0201aeae90c35fbc1deab9a0a/sqlglotc-30.22.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d48ba1ddf876cf2bb83917bf43395ae16a42cda315dd313002ecd2527e8bf558", size = 26763509, upload-time = "2026-10-09T16:07:43.752Z" },
+    { url = "https://files.pythonhosted.org/packages/62/78/56cecc9c9cb797afb3491416fc1eba20a9256f4b90495cc9312ce425081e/sqlglotc-30.22.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b7c3b073fbb9c8ebcee1649919e763c684390b3755303f656e49b1e879c307a1", size = 28139394, upload-time = "2026-10-09T16:07:48.118Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/84/8d07e1d6bbbf43d667843de069e1ae580818cdaab669aca0f2de61018233/sqlglotc-30.22.0-cp313-cp313-win_amd64.whl", hash = "sha256:2c418472c2ef88a49770084d4965b969bda7703882fce16a50c227c1fcc35a2e", size = 11499470, upload-time = "2026-10-09T16:07:51.306Z" },
 ]
 
 [[package]]
