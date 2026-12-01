@@ -6,38 +6,90 @@
 
 ``Ask`` is a single-method protocol precisely so these can be plain functions.
 Nothing here reaches a model, so nothing here needs credentials.
+
+Several of these pin behaviour that is upstream's rather than ours, and that
+would be tempting to "fix": the judge sends no system message and does not
+round its verdicts. Fixing either puts our number on a scale the paper's table
+is not on, so they are asserted instead.
+
+The question being withheld from the judge is one of those: the prompt scores
+on responsiveness to a question it is never given, and that is pinned here
+rather than corrected.
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 
 import pytest
 
-from conversation.beam_benchmark.evaluator import prompts
-from conversation.beam_benchmark.evaluator.judge import (
-    JudgeError,
-    parse_verdict,
+from auto_ontology_eval.beam.endpoint import JudgeError, parse_verdict
+from auto_ontology_eval.beam.judge import (
+    align_events,
+    events_equivalent,
+    judge_nugget,
+    judge_prompt,
     score_question,
 )
 
 
-def replying(*replies: str):
-    """An ``Ask`` that returns *replies* in order, recording what it was sent."""
-    remaining = list(replies)
-    sent: list[tuple[str, str | None]] = []
+class Replying:
+    """An ``Ask`` returning canned replies in order, recording what it was sent.
 
-    def ask(prompt: str, *, system: str | None = None) -> str:
-        sent.append((prompt, system))
-        return remaining.pop(0) if remaining else replies[-1]
+    A class rather than a closure so the record is an attribute instead of a
+    second return value: most of these tests do not look at it, and the ones
+    that do read ``ask.sent`` where they use it.
+    """
 
-    ask.sent = sent  # type: ignore[attr-defined]
-    return ask
+    def __init__(self, *replies: str) -> None:
+        self._remaining = list(replies)
+        self._last = replies[-1]
+        self.sent: list[dict[str, str | None]] = []
+
+    def __call__(self, prompt: str, *, system: str | None = None) -> str:
+        self.sent.append({"prompt": prompt, "system": system})
+        return self._remaining.pop(0) if self._remaining else self._last
 
 
 def verdict(score: float) -> str:
     return f'{{"score": {score}, "reason": "because"}}'
+
+
+def scoring_and_matching(score: float):
+    """An ``Ask`` that answers the equivalence classifier and scores nuggets.
+
+    Event ordering drives two different prompts through one ``Ask``: the
+    classifier that pairs a rubric event with a response line, and the judge
+    that scores the nuggets. One stub has to answer both.
+    """
+
+    def ask(prompt: str, *, system: str | None = None) -> str:
+        return "yes" if system is not None else verdict(score)
+
+    return ask
+
+
+#: The three events the ordering tests use. Words rather than letters so the
+#: stub below can find them in a prompt without matching the prompt's own text.
+EVENTS = ("alpha", "beta", "gamma")
+
+
+def pairing_identical_events(score: float):
+    """An ``Ask`` whose equivalence classifier pairs only identical events.
+
+    ``scoring_and_matching`` answers yes to every pair, which makes
+    ``align_events`` hand the first response line the first rubric event and
+    the second the second -- so the aligned list comes out in the rubric's own
+    order whatever order the response was in, and any ordering under test is
+    destroyed before it reaches the tau.
+    """
+
+    def ask(prompt: str, *, system: str | None = None) -> str:
+        if system is None:
+            return verdict(score)
+        named = {event for event in EVENTS if event in prompt}
+        return "yes" if len(named) == 1 else "no"
+
+    return ask
 
 
 class TestPrompt:
@@ -47,13 +99,14 @@ class TestPrompt:
         The output-format block contains a literal ``{"score": ...}``, which
         ``str.format`` would read as a field name and raise on.
         """
-        filled = prompts.cognee_judge_prompt(
-            question="the question", nugget="the nugget", response="the answer"
-        )
-        assert "the question" in filled
+        filled = judge_prompt(nugget="the nugget", response="the answer")
         assert "the nugget" in filled
         assert "the answer" in filled
-        assert '{"score"' in filled
+        assert '{\n   "score":' in filled
+        # What str.format would actually choke on, asserted directly rather
+        # than inferred from the braces surviving.
+        with pytest.raises((KeyError, IndexError, ValueError)):
+            filled.format(nugget="x")
 
 
 class TestParseVerdict:
@@ -87,14 +140,6 @@ class TestParseVerdict:
         with pytest.raises(JudgeError, match="no score"):
             parse_verdict("The response seems fine to me.")
 
-    def test_an_off_scale_value_inside_the_scale_passes_through(self) -> None:
-        """0.75 is not on the prompt's scale but is inside [0, 1].
-
-        Taken as reported here; :func:`snap` is what rounds it, as cognee
-        does.
-        """
-        assert parse_verdict('{"score": 0.75, "reason": "mostly"}')[0] == 0.75
-
 
 class TestScoreQuestion:
     def test_a_question_averages_its_nuggets(self) -> None:
@@ -104,35 +149,10 @@ class TestScoreQuestion:
             question="what was the budget?",
             response="68k",
             rubric=["states 68,000", "names the currency"],
-            ask=replying(verdict(1.0), verdict(0.0)),
+            ask=Replying(verdict(1.0), verdict(0.0)),
         )
         assert result.score == pytest.approx(0.5)
         assert [v.score for v in result.verdicts] == [1.0, 0.0]
-
-    def test_event_ordering_is_scored_by_its_nuggets_too(self) -> None:
-        """Cognee's ``beam_rubric.py`` has no special case for this ability."""
-        result = score_question(
-            conversation_id="1",
-            ability="event_ordering",
-            question="in what order?",
-            response="third\nsecond\nfirst",
-            rubric=["first", "second", "third"],
-            ask=replying(verdict(1.0)),
-        )
-        assert result.score == pytest.approx(1.0)
-        assert len(result.verdicts) == 3
-
-    def test_the_question_reaches_the_judge(self) -> None:
-        ask = replying(verdict(1.0))
-        score_question(
-            conversation_id="1",
-            ability="abstention",
-            question="a very distinctive question string",
-            response="no information available",
-            rubric=["says there is no information"],
-            ask=ask,
-        )
-        assert all("a very distinctive question string" in p for p, _ in ask.sent)
 
     def test_an_empty_rubric_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="empty rubric"):
@@ -142,7 +162,7 @@ class TestScoreQuestion:
                 question="q",
                 response="r",
                 rubric=[],
-                ask=replying(verdict(1.0)),
+                ask=Replying(verdict(1.0)),
             )
 
     def test_the_result_feeds_the_aggregators_directly(self) -> None:
@@ -152,89 +172,13 @@ class TestScoreQuestion:
             question="q",
             response="r",
             rubric=["n"],
-            ask=replying(verdict(0.5)),
+            ask=Replying(verdict(0.5)),
         )
         assert result.as_row() == ("7", "summarization", 0.5)
 
 
-def test_cognee_prompt_supplies_the_question() -> None:
-    from conversation.beam_benchmark.evaluator.prompts import cognee_judge_prompt
-
-    filled = cognee_judge_prompt(
-        question="What bugs were logged?", nugget="states X", response="X happened"
-    )
-    assert "- QUESTION (what the user asked): What bugs were logged?" in filled
-    assert "<question>" not in filled
-
-
-def test_snap_matches_cognee_cuts() -> None:
-    from conversation.beam_benchmark.evaluator.judge import snap
-
-    assert [snap(v) for v in (0.0, 0.24, 0.25, 0.74, 0.75, 1.0)] == [
-        0.0,
-        0.0,
-        0.5,
-        0.5,
-        1.0,
-        1.0,
-    ]
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        RuntimeError("Error code: 503 - service unavailable"),
-        RuntimeError("Connection error."),
-    ],
-)
-def test_cognee_judge_scores_endpoint_failures_zero(failure: Exception) -> None:
-    """Their ``_judge_criterion`` scores an endpoint failure 0.0, so ours does."""
-    from conversation.beam_benchmark.evaluator.judge import cognee_judge_nugget
-
-    def broken(prompt: str, *, system: str | None = None) -> str:
-        raise failure
-
-    verdict = cognee_judge_nugget("states X", "What?", "X happened", broken)
-    assert verdict.score == 0.0
-    assert verdict.reason.startswith("ERROR:")
-
-
-def test_cognee_judge_scores_an_unparseable_reply_zero() -> None:
-    from conversation.beam_benchmark.evaluator.judge import cognee_judge_nugget
-
-    verdict = cognee_judge_nugget(
-        "states X", "What?", "X happened", lambda prompt, *, system=None: ""
-    )
-    assert verdict.score == 0.0
-    assert verdict.reason.startswith("ERROR:")
-
-
-def test_cognee_judge_raises_a_bug_instead_of_scoring_it() -> None:
-    """A fault in this harness is not a judgement about the answer."""
-    from conversation.beam_benchmark.evaluator.judge import cognee_judge_nugget
-
-    def buggy(prompt: str, *, system: str | None = None) -> str:
-        raise KeyError("nugget")
-
-    with pytest.raises(KeyError):
-        cognee_judge_nugget("states X", "What?", "X happened", buggy)
-
-
-def test_cognee_judge_sends_their_system_message() -> None:
-    from conversation.beam_benchmark.evaluator.judge import cognee_judge_nugget
-
-    seen: dict[str, str | None] = {}
-
-    def ask(prompt: str, *, system: str | None = None) -> str:
-        seen["system"] = system
-        return '{"score": 1.0, "reason": "ok"}'
-
-    cognee_judge_nugget("states X", "What?", "X happened", ask)
-    assert seen["system"] == "You are an evaluation judge. Return only valid JSON."
-
-
 def test_with_retry_recovers_from_a_transient_error() -> None:
-    from conversation.beam_benchmark.evaluator import judge as J
+    from auto_ontology_eval.beam import endpoint as J
 
     calls = {"n": 0}
 
@@ -251,7 +195,7 @@ def test_with_retry_recovers_from_a_transient_error() -> None:
 
 def test_with_retry_does_not_retry_a_real_failure() -> None:
     """A refusal fails the same way four times; retrying only delays it."""
-    from conversation.beam_benchmark.evaluator import judge as J
+    from auto_ontology_eval.beam import endpoint as J
 
     calls = {"n": 0}
 
@@ -265,7 +209,7 @@ def test_with_retry_does_not_retry_a_real_failure() -> None:
 
 
 def test_transient_classifier_covers_the_outage_we_saw() -> None:
-    from conversation.beam_benchmark.evaluator.judge import _is_transient
+    from auto_ontology_eval.beam.endpoint import _is_transient
 
     assert _is_transient(RuntimeError("Connection error."))
     assert _is_transient(RuntimeError("503 Service Unavailable"))
@@ -273,47 +217,9 @@ def test_transient_classifier_covers_the_outage_we_saw() -> None:
     assert not _is_transient(ValueError("context_length_exceeded"))
 
 
-def test_the_reader_sends_cognees_template_under_the_ability_prompt() -> None:
-    from conversation.beam_benchmark.reader import answer
-
-    class Hit:
-        turn_index, session_index, time_anchor = 1, 1, ""
-        question, answer = "hi", "there"
-
-    seen: dict[str, str | None] = {}
-
-    def read(prompt: str, *, system: str | None = None) -> str:
-        seen["prompt"], seen["system"] = prompt, system
-        return "ok"
-
-    answer("What?", [Hit()], read, system="BE THOROUGH")
-    assert "The question is: `What?`" in seen["prompt"]
-    assert "USER: hi" in seen["prompt"]
-    assert seen["system"] == "BE THOROUGH"
-
-
-def test_cognee_prompts_exclude_the_user_template() -> None:
-    """``context_for_question`` is the user slot, not an ability."""
-    from conversation.beam_benchmark.reader import cognee_system_prompts
-
-    prompts = cognee_system_prompts()
-    assert "context_for_question" not in prompts
-    assert "default" in prompts and "summarization" in prompts
-    assert len(prompts) == 11
-
-
-def test_cognee_prompts_are_upstream_text_with_nothing_appended() -> None:
-    """A note tuned on BEAM's rubric items would make the score measure it."""
-    from conversation.beam_benchmark.reader import _COGNEE_QA, cognee_system_prompts
-
-    for ability, prompt in cognee_system_prompts().items():
-        upstream = (_COGNEE_QA / f"{ability}.txt").read_text(encoding="utf-8")
-        assert prompt == upstream.strip(), ability
-
-
 def test_endpoint_capacity_exhaustion_is_transient_despite_the_401() -> None:
     """The endpoint returns "too many clients" as an AuthenticationError."""
-    from conversation.beam_benchmark.evaluator.judge import _is_transient
+    from auto_ontology_eval.beam.endpoint import _is_transient
 
     exhausted = Exception(
         "Error code: 401 - {'error': {'message': 'Authentication Error, Error "
@@ -325,70 +231,112 @@ def test_endpoint_capacity_exhaustion_is_transient_despite_the_401() -> None:
     assert not _is_transient(Exception("Error code: 401 - invalid api key"))
 
 
-def test_rounds_must_all_score_the_expected_questions() -> None:
-    """Pooling them would compare two question sets and call it noise."""
-    from conversation.beam_benchmark.run import _require_one_question_set
+def test_the_judge_is_never_shown_the_question() -> None:
+    """Upstream threads ``probing_question`` through all ten ability evaluators
+    and then substitutes only the rubric item and the response. Reproduced
+    deliberately, so it is asserted rather than left to be noticed.
+    """
+    ask = Replying(verdict(1.0))
+    judge_nugget("mentions the refund", "They refunded him.", ask)
 
-    expected = ["2/abstention/0", "2/abstention/1", "2/summarization/0"]
-    _require_one_question_set(
-        [{"question_keys": expected}, {"question_keys": expected}], expected
+    prompt = ask.sent[0]["prompt"]
+    assert "mentions the refund" in prompt
+    assert "They refunded him." in prompt
+    # The prompt talks about a QUESTION it is never given.
+    assert "QUESTION" in prompt
+    assert "<question>" not in prompt
+
+
+def test_the_judge_sends_no_system_message() -> None:
+    """The whole instruction is in the prompt; nothing is sent beside it."""
+    ask = Replying(verdict(0.5))
+    judge_nugget("x", "y", ask)
+    assert ask.sent[0]["system"] is None
+
+
+def test_a_verdict_is_not_snapped_to_three_levels() -> None:
+    """Upstream does no rounding, so a judge off its own scale stays visible."""
+    ask = Replying(verdict(0.8))
+    assert judge_nugget("x", "y", ask).score == pytest.approx(0.8)
+
+
+def test_an_unparseable_reply_is_retried_then_raised_not_scored_zero() -> None:
+    """A judge that could not answer is not an answer that scored zero.
+
+    Scoring a broken reply 0.0 would make a judge outage read as a system that
+    answered badly, and a long run would quietly accumulate zeros -- we
+    measured 17 in one 20-question round during an outage.
+    """
+    ask = Replying("not json at all", "still not json", verdict(1.0))
+    assert judge_nugget("x", "y", ask).score == pytest.approx(1.0)
+    assert len(ask.sent) == 3
+
+    ask = Replying("nope")
+    with pytest.raises(JudgeError, match="no score"):
+        judge_nugget("x", "y", ask)
+    assert len(ask.sent) == 3
+
+
+def test_event_ordering_scores_by_nuggets_and_reports_tau_beside_it() -> None:
+    """The one ability where the field and the paper disagree on the metric.
+
+    Upstream computes both and prints ``tau_norm``; we score the nuggets, as
+    every published vendor result does, and keep the tau on the row. Both have
+    to survive, so both are asserted.
+    """
+    # Every nugget satisfied, but the events handed back in exactly the wrong
+    # order. That is what tells the two numbers apart: nuggets see three events
+    # that should be mentioned and are, tau sees a perfect inversion.
+    ask = pairing_identical_events(1.0)
+    result = score_question(
+        conversation_id="7",
+        ability="event_ordering",
+        question="In what order?",
+        response="\n".join(reversed(EVENTS)),
+        rubric=list(EVENTS),
+        ask=ask,
     )
-    # Equal counts, different questions.
-    with pytest.raises(RuntimeError, match=r"r2 \(missing 1, extra 1\)"):
-        _require_one_question_set(
-            [
-                {"question_keys": expected[:2]},
-                {"question_keys": [expected[0], expected[2]]},
-            ],
-            expected[:2],
-        )
-    # The same question lost in every round still leaves the score too high.
-    with pytest.raises(RuntimeError, match="missing 1"):
-        _require_one_question_set(
-            [{"question_keys": expected[:2]}, {"question_keys": expected[:2]}],
-            expected,
-        )
+    assert result.ordering is not None
+    assert result.score == pytest.approx(1.0)
+    assert result.ordering["tau_norm"] == pytest.approx(0.0)
+    # The point of the test: the row carries the metric it is not scored on,
+    # because that is the only figure comparable to the paper's table.
+    assert result.score != pytest.approx(result.ordering["tau_norm"])
 
 
-def test_a_failed_question_fails_the_run_after_writing_the_rest(
-    tmp_path: Path,
-) -> None:
-    """Leaving it out would score the run over the questions that survived."""
-    from conversation.beam_benchmark.run import _run_concurrently
+def test_equivalence_accepts_any_reply_containing_yes() -> None:
+    """Upstream's test is ``"yes" in reply.lower()``, kept as-is.
 
-    def work(row: dict[str, str]) -> dict[str, str]:
-        if row["id"] == "bad":
-            raise ValueError("boom")
-        return row
+    Looser than it looks, and left alone: tightening it would move
+    event-ordering scores away from the published ones.
+    """
+    ask = Replying("YES")
+    assert events_equivalent("a", "b", ask)
+    ask = Replying("No")
+    assert not events_equivalent("a", "b", ask)
 
-    out = tmp_path / "rows.jsonl"
-    rows = [{"id": "a"}, {"id": "bad"}, {"id": "b"}]
-    with pytest.raises(RuntimeError, match="1 of 3"):
-        _run_concurrently(rows, work, out=out, workers=2, verb="judged")
-    assert sorted(json.loads(line)["id"] for line in out.read_text().splitlines()) == [
-        "a",
-        "b",
+
+def test_alignment_is_greedy_and_leaves_unmatched_events_alone() -> None:
+    """An unmatched event stays as it is, which makes it a false positive."""
+    replies = iter(["no", "yes", "no", "no"])
+
+    def ask(prompt: str, *, system: str | None = None) -> str:
+        return next(replies)
+
+    assert align_events(["first", "second"], ["second-ish", "invented"], ask) == [
+        "second",
+        "invented",
     ]
 
 
-def _retrieve(content: str) -> dict[str, str]:
-    return {"role": "tool", "name": "retrieve", "content": content}
+def test_a_blank_line_costs_no_model_call_but_still_counts_against_the_answer() -> None:
+    """Upstream splits the response raw, so blank lines arrive here."""
+    calls = {"n": 0}
 
+    def ask(prompt: str, *, system: str | None = None) -> str:
+        calls["n"] += 1
+        return "no"
 
-def test_the_agent_must_only_see_its_own_conversation() -> None:
-    from conversation.beam_benchmark.run import require_own_conversation
-
-    own = _retrieve('<turn n="3" conversation="2" session="1">hi</turn>')
-    require_own_conversation([own, _retrieve("no turns here")], "2")
-
-    leaked = _retrieve('<turn n="9" conversation="7">elsewhere</turn>')
-    with pytest.raises(RuntimeError, match=r"\['7'\]"):
-        require_own_conversation([own, leaked], "2")
-
-
-def test_a_turn_quoted_in_the_agent_answer_is_not_a_retrieval() -> None:
-    """Only tool observations are what the search returned."""
-    from conversation.beam_benchmark.run import require_own_conversation
-
-    said = {"role": "ai", "content": '<turn conversation="7">'}
-    require_own_conversation([said], "2")
+    assert align_events(["a"], ["", "b"], ask) == ["", "b"]
+    # One call, for "b" only.
+    assert calls["n"] == 1

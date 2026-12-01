@@ -14,18 +14,19 @@ from typing import Any
 
 import pytest
 
-from conversation.beam_benchmark import download_data, run
+from auto_ontology_eval.beam import run
+from scripts.seed import seed_beam
 
 
 def test_every_repo_is_read_at_a_pinned_commit() -> None:
-    for repo, _ in download_data.SCALES.values():
-        assert len(download_data.REVISIONS[repo]) == 40
+    for repo, _ in seed_beam.SCALES.values():
+        assert len(seed_beam.REVISIONS[repo]) == 40
 
 
 @pytest.mark.parametrize("bad", ["../../etc", "a/b", "2x", ""])
 def test_a_conversation_id_that_is_not_a_number_is_refused(bad: str) -> None:
     with pytest.raises(ValueError):
-        download_data._conversation_id(bad)
+        seed_beam._conversation_id(bad)
 
 
 def test_the_download_reads_and_records_the_pinned_commit(
@@ -49,12 +50,12 @@ def test_the_download_reads_and_records_the_pinned_commit(
     parquet.read_table = lambda handle, columns: table  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     monkeypatch.setitem(sys.modules, "pyarrow.parquet", parquet)
-    monkeypatch.setattr(download_data, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(seed_beam, "DATA_DIR", tmp_path)
     monkeypatch.setattr(run, "DATA_DIR", tmp_path)
 
-    download_data._write_scale("100K", force=True)
+    seed_beam._write_scale("100K", force=True)
 
-    revision = download_data.REVISIONS["Mohammadta/BEAM"]
+    revision = seed_beam.REVISIONS["Mohammadta/BEAM"]
     assert opened == [
         f"datasets/Mohammadta/BEAM@{revision}/data/100K-00000-of-00001.parquet"
     ]

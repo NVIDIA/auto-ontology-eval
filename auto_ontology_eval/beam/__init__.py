@@ -23,6 +23,6 @@ carries *nuggets*, atomic claims a response must make, and a judge marks each
 0, 0.5 or 1. A question's score is the mean over its nuggets, so partial
 credit is the normal case and a perfect score is hard to reach.
 
-``download_data.py`` fetches and normalises the corpus. Everything downstream
-reads what it writes.
+``scripts/seed/seed_beam.py`` fetches and normalises the corpus into
+``datasets/beam/``. Everything downstream reads what it writes.
 """

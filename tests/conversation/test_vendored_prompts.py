@@ -2,48 +2,93 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The vendored cognee prompts are the text they were checked against.
+"""The vendored prompts are the text they were checked against.
 
-From ``topoteretes/cognee`` ``eval_framework/beam``, with ``cognee_judge.txt``'s
-``str.format`` fields written as ``<name>``. A score is only comparable to a
-published one while these stay put, so an edit has to change a hash here too.
+``auto_ontology_eval/beam/prompts.py`` is upstream material from
+``mohammadtavakoli78/BEAM`` under its MIT licence. A score is only comparable
+to a published one while these stay put, so an edit has to change a hash here
+too.
+
+The hashes are of the string *values*, not of the file, so reformatting the
+Python around them is free and changing one character of a prompt is not.
+Eight lines across the three end in whitespace; on three of them that space
+ends real text and changes how it tokenizes. An editor trimming trailing
+whitespace on save is the likeliest way this breaks, and it breaks here first.
+
+The equivalence user template is the *evaluated* f-string, not its source
+text: upstream writes ``\\n`` inside a plain f-string, so the model is sent a
+line break. The first copy taken of it preserved the two source characters
+instead, which is exactly the class of silent drift these hashes exist to
+catch.
 """
 
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
-PROMPTS = (
-    Path(__file__).resolve().parents[2] / "conversation" / "beam_benchmark" / "prompts"
-)
+from auto_ontology_eval.beam import prompts
 
+#: Verified against the repository at the time they were taken rather than
+#: transcribed from the paper's appendix listings.
 SHA256 = {
-    "answer/cognee/abstention.txt": "90487f81172d34953cd213e7032e1c1b2669941bbcf742f0d0c821210132a41f",
-    "answer/cognee/context_for_question.txt": "5266f6608b552e729fe873bd61880d2d89401896f1107fc54834b52b83b29802",
-    "answer/cognee/contradiction_resolution.txt": "127e5ab066deac7e09ba72e82d749ed4abb67318e803f6c200dd264ba24ba4d1",
-    "answer/cognee/default.txt": "41eb561a9104fd756f333bf37a6e0d0f9fbd7c8806454350622846e03a5ad4ee",
-    "answer/cognee/event_ordering.txt": "ea7019908f29d09b5dc0c2ffbd589a11e4d752c399e360746e9319c9dc260087",
-    "answer/cognee/information_extraction.txt": "b646547f91d7610221b32a4663a1cde68a7cfc3ccebaefc0b8b7edeed6badf01",
-    "answer/cognee/instruction_following.txt": "720a4962d8727c67b98c75a6c71c3222a0502488c18eb0857650916a62d479de",
-    "answer/cognee/knowledge_update.txt": "8679bfd36b33877c50735c14c109bf4003d8a4018e07ced0b02a92f2267c730d",
-    "answer/cognee/multi_session_reasoning.txt": "2c5ed0d451b52a0ea468617854968380a12f7b4d9a7ca7aea9ba6b1a24155a06",
-    "answer/cognee/preference_following.txt": "e51df6b42ca84186b6c1e57a4fadf348adaeaee553476ebc039a188155a83b4a",
-    "answer/cognee/summarization.txt": "de25b0272ebd818484d184571dc12635d15cb5fcf44db532583e7c610f34f870",
-    "answer/cognee/temporal_reasoning.txt": "85d2a704582d7319324c221c606f96f5070121d10a91865fcf0bbb91f9a7ab69",
-    "judge/cognee_judge.txt": "f9028c0b2ea9064b786a2c62120b90f91f5cb2b4c5715975546c019134eb0eca",
+    "JUDGE": "593373c642a288a7b590577d8a8fc92c3f9a2b70e2f64ad6e59a040a6c56b7f5",
+    "EQUIVALENCE_SYSTEM": (
+        "0863c78c1b27d36c97bb7bfd2d4d6b88ef69b093e92bb4719e665527722413e2"
+    ),
+    "EQUIVALENCE_USER": (
+        "6bf789b815decbeb1c27f5058e2416c2a6e167724c0433b1da27b0abe5cc73df"
+    ),
 }
 
 
 def test_every_vendored_prompt_is_listed() -> None:
-    on_disk = {str(p.relative_to(PROMPTS)) for p in PROMPTS.rglob("*.txt")}
-    assert on_disk == set(SHA256)
+    assert set(prompts.__all__) == set(SHA256)
 
 
 def test_every_vendored_prompt_matches_its_hash() -> None:
     changed = [
         name
         for name, digest in SHA256.items()
-        if hashlib.sha256((PROMPTS / name).read_bytes()).hexdigest() != digest
+        if hashlib.sha256(getattr(prompts, name).encode()).hexdigest() != digest
     ]
     assert changed == []
+
+
+def test_the_load_bearing_trailing_spaces_are_still_there() -> None:
+    """The failure the hashes exist for, named so the diagnosis is immediate.
+
+    A hash mismatch says only "something moved". This says which thing, and it
+    is the thing most likely to move: these lines end in a space, and nothing
+    about reading the file suggests they do.
+    """
+    trailing = {
+        name: [
+            index
+            for index, line in enumerate(getattr(prompts, name).split("\n"), start=1)
+            if line != line.rstrip()
+        ]
+        for name in SHA256
+    }
+    # Eight lines in all. Three of them (JUDGE 9 and 53, EQUIVALENCE_USER 1)
+    # end real text with a space; the rest are whitespace-only lines, which a
+    # trimmer would empty just as destructively.
+    assert trailing == {
+        "JUDGE": [9, 36, 40, 52, 53],
+        "EQUIVALENCE_SYSTEM": [6],
+        "EQUIVALENCE_USER": [1, 4],
+    }
+
+
+def test_the_papers_judge_prompt_asks_about_a_question_it_never_gets() -> None:
+    """The defect in the instrument, pinned as a fact rather than fixed.
+
+    The prompt instructs the judge to score 0.0 when a response "does not
+    address the QUESTION", and offers no placeholder to put one in -- every
+    evaluator in their ``compute_metrics.py`` accepts a ``probing_question``
+    and substitutes only the rubric item and the response. Reproduced rather
+    than fixed: a number on their table has to be measured with their
+    instrument. If upstream ever changes this, this test is what notices.
+    """
+    assert "QUESTION" in prompts.JUDGE
+    assert "<question>" not in prompts.JUDGE
+    assert "<rubric_item>" in prompts.JUDGE and "<llm_response>" in prompts.JUDGE
