@@ -214,32 +214,6 @@ def _record_provenance(
     return path
 
 
-def repair(corpus: str, conversation_id: str, revision: str, *, apply: bool = False):
-    """Judge a stored graph's edges instead of rebuilding it.
-
-    Here only to spell the scope: the work is
-    :func:`auto_ontology.conversations.semantic.repair.repair_stored_graph`,
-    which is the library's because nothing about reading a graph back is
-    evaluation.
-
-    Separate from a rebuild rather than a flag on it, because the two are not
-    interchangeable at the cost: this reads the stored graph in about five
-    minutes, while a rebuild is half an hour and hands back a *different*
-    graph than the one the verdicts were read for.
-    """
-    from auto_ontology.conversations.semantic.repair import repair_stored_graph
-
-    if corpus not in CORPORA:
-        known = ", ".join(sorted(CORPORA))
-        raise SystemExit(f"Unknown corpus {corpus!r}. Known: {known}.")
-
-    return repair_stored_graph(
-        database_name=scope_for(corpus, revision, conversation_id),
-        conversation_id=conversation_id,
-        apply=apply,
-    )
-
-
 def _wipe(*, database_name: str) -> None:
     """Clear this transcript's vectors.
 
@@ -312,18 +286,6 @@ def main() -> int:
         "conversation_verify_enabled feature flag.",
     )
     parser.add_argument(
-        "--repair",
-        action="store_true",
-        help="Judge the stored graph's edges instead of rebuilding it: about "
-        "five minutes, read-only unless --apply. The rebuild flags are ignored.",
-    )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="With --repair, delete the contradicted edges and re-embed the "
-        "paths. Without it the repair pass only reports.",
-    )
-    parser.add_argument(
         "--subject-agent",
         action="store_true",
         help="Let the subject pass read turns it was not shown before "
@@ -344,13 +306,6 @@ def main() -> int:
     load_env()
 
     revision = args.revision or DEFAULT_REVISION[args.corpus]
-
-    if args.repair:
-        repair(args.corpus, args.conversation, revision, apply=args.apply)
-        return 0
-
-    if args.apply:
-        raise SystemExit("--apply only means something with --repair.")
 
     _report(
         run_conversation_semantic(

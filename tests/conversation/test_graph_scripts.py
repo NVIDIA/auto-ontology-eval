@@ -4,9 +4,9 @@
 
 """The graph commands stop or narrow themselves where a mistake would stick.
 
-Only what this repository owns. Judging a stored graph and deleting the edges
-it got wrong is the library's, and is tested there -- see
-``auto_ontology/conversations/tests/test_repair.py``.
+Only what this repository owns. What a build does to a graph is the library's
+and is tested there; what is here is which graph, built with what, and whether
+that was written down.
 """
 
 from __future__ import annotations

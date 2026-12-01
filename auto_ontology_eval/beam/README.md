@@ -324,15 +324,11 @@ them, both beside their SQL counterparts and neither specific to BEAM: a
 rebuild reads turns out of the store, and a turn is a turn whether two roles or
 forty people said it.
 
-To check a graph you already have rather than rebuild it, `--repair` reports
-the edges their own turns contradict and `--repair --apply` deletes them. That
-is about five minutes against half an hour, and a rebuild would hand back a
-different graph than the one the verdicts were read for:
-
-```
-.venv/bin/python -m auto_ontology_eval.ingestion.conversation_semantic \
-  beam 2 --repair
-```
+There is no way to check a graph you already have without rebuilding it. There
+was one — a repair pass that judged the stored edges in about five minutes and
+deleted the contradicted ones — and it was dropped: the same judgement runs
+inside a build under `--verify`, where it can act on what it finds before the
+write rather than having to delete behind it.
 
 Run output lands in the repository's `results/beam/`, which is git-ignored
 along with the rest of `results/`.
