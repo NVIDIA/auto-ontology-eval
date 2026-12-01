@@ -497,6 +497,21 @@ wheels = [
 ]
 
 [[package]]
+name = "db-dtypes"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "pandas" },
+    { name = "pyarrow" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2d/76/e62b02f975356f14f2895b424f4174476bc7eb9ab417173f9f10ab86349b/db_dtypes-1.9.0.tar.gz", hash = "sha256:52bbe6131b9920ead9e5e8def8f9ab6c3a6c05076d4947ff7e18101ef04f1fdc", size = 37410, upload-time = "2026-10-23T00:38:09.034Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a8/d6/c0e6434ff96161687e6d7b535b124a9135a6cefbae5aaa1a37402777e9b9/db_dtypes-1.9.0-py3-none-any.whl", hash = "sha256:4d28e731d95ec96c87f9ffdac3f2cca79e7cc604517b3f2825d6f08579b2c918", size = 18407, upload-time = "2026-10-23T00:38:07.453Z" },
+]
+
+[[package]]
 name = "devtools"
 version = "0.12.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1570,9 +1585,12 @@ source = { editable = "." }
 dependencies = [
     { name = "auto-ontology-server" },
     { name = "datasets" },
+    { name = "db-dtypes" },
+    { name = "google-cloud-bigquery" },
     { name = "huggingface-hub" },
     { name = "matplotlib" },
     { name = "nemo-gym" },
+    { name = "pyarrow" },
     { name = "sqlglot" },
 ]
 
@@ -1586,9 +1604,12 @@ dev = [
 requires-dist = [
     { name = "auto-ontology-server", git = "https://github.com/NVIDIA/auto-ontology.git?rev=ab659cd5c3a88276ce0623ef3ba2e91b6a40b5a0" },
     { name = "datasets", specifier = ">=5.0.1" },
+    { name = "db-dtypes", specifier = ">=1.4.0" },
+    { name = "google-cloud-bigquery", specifier = ">=3.47.0" },
     { name = "huggingface-hub", specifier = ">=1.28.0" },
     { name = "matplotlib", specifier = ">=3.11.1" },
     { name = "nemo-gym", git = "https://github.com/NVIDIA-NeMo/Gym.git?rev=5d6429f5b1362af47954d8cf72f03cbe443ff941" },
+    { name = "pyarrow", specifier = ">=21.0.0" },
     { name = "sqlglot", specifier = ">=30.12.0" },
 ]
 

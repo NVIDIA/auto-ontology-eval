@@ -21,6 +21,15 @@ dependencies = [
     # Imported directly by bird_interact/bird_interact_http.py. Also reachable
     # transitively through Auto Ontology, but not as part of its contract.
     "sqlglot>=30.12.0",
+    # Spider2-lite's BigQuery questions: the verifier's executor and the
+    # schema-only arm (ontology_sql_eval/bigquery.py). Auto Ontology's own
+    # BigQuery connector depends on the client too, but not on these extras.
+    # to_dataframe() needs db-dtypes and pyarrow to type results the way
+    # Spider2's evaluator does; the client's [pandas] extra would also pull in
+    # pandas-gbq and grpcio, which nothing here uses.
+    "google-cloud-bigquery>=3.47.0",
+    "db-dtypes>=1.4.0",
+    "pyarrow>=21.0.0",
     # Dataset seeding (scripts/seed/seed_beaverbench.py,
     # scripts/bird_interact/seed_bird_interact.py)
     "datasets>=5.0.1",
