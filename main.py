@@ -413,7 +413,7 @@ def stage_benchmark(
 #: way to ask argparse what a group holds is to parse something. A test keeps
 #: it honest, so a flag added below and forgotten here is a failure rather
 #: than a flag that goes quietly unchecked on a SQL run.
-_CONVERSATION_ARGUMENTS = ("scale", "conversations")
+_CONVERSATION_ARGUMENTS = ("scale", "conversations", "verify", "subject_agent")
 
 
 def benchmark_names() -> str:
@@ -452,6 +452,31 @@ def _add_conversation_arguments(parser: argparse.ArgumentParser) -> None:
         help="Comma-separated conversation ids to restrict the run to, e.g. '2'. "
         "Defaults to the whole tier. Use it to match a published subset; it is "
         "not a sampling knob, since per-conversation scores span 0.374 here.",
+    )
+    # Build settings, not reading settings, and the only ones here: the rest of
+    # what shapes a graph has never needed to vary from this command. They are
+    # here because the semantic stage used to pass neither, so it silently built
+    # with verify off -- a configuration no published number was measured on,
+    # reachable from the command a reader of the README would type. Both are
+    # written into the per-graph provenance record either way, so a run built
+    # the wrong way can at least be recognised afterwards.
+    group.add_argument(
+        "--verify",
+        # Three states, as the standalone command has: omitted defers to the
+        # conversation_verify_enabled flag, and either spelling pins it.
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Semantic stage only: read each extracted graph back against the "
+        "turns it came from and drop the edges their own turns contradict. "
+        "Defaults to the conversation_verify_enabled feature flag, which is "
+        "off. Every published 100K number was built with this on.",
+    )
+    group.add_argument(
+        "--subject-agent",
+        action="store_true",
+        help="Semantic stage only: let the subject pass read turns it was not "
+        "shown before answering. Most of a build's time, and on for every "
+        "published 100K number.",
     )
 
 
@@ -530,6 +555,8 @@ def stage_conversation_semantic(
     scale: str,
     ids: Sequence[str] | None = None,
     workers: int = 1,
+    verify: bool | None = None,
+    subject_agent: bool = False,
 ) -> None:
     """Build one semantic graph per transcript, over the turns just ingested.
 
@@ -550,6 +577,12 @@ def stage_conversation_semantic(
     Separate transcripts share nothing -- their own scope, their own graph,
     their own wipe -- so the only cost of raising this is the request rate the
     model endpoint sees.
+
+    *verify* and *subject_agent* are passed straight through, and are the two
+    settings that decide what lands in the graph rather than how fast it is
+    built. This stage passed neither for a while, which meant the command the
+    README points at built with verification off -- the one configuration no
+    published number was measured on, reached by typing the obvious thing.
     """
     _banner(2, f"Semantic compile (conversation graphs, {setup.corpus} {scale})")
     from auto_ontology_eval.beam.run import conversation_ids
@@ -560,7 +593,13 @@ def stage_conversation_semantic(
     targets = list(ids) if ids is not None else conversation_ids(scale)
 
     def build(conversation_id: str) -> None:
-        result = run_conversation_semantic(setup.corpus, conversation_id, scale)
+        result = run_conversation_semantic(
+            setup.corpus,
+            conversation_id,
+            scale,
+            verify=verify,
+            subject_agent=subject_agent,
+        )
         logger.info(
             "conversation %s: %d nodes, %d knowledge edges, %.0fs",
             result.conversation_id,
@@ -833,6 +872,8 @@ def main(argv: list[str] | None = None) -> None:
                 scale=args.scale,
                 ids=conversations,
                 workers=args.semantic_workers,
+                verify=args.verify,
+                subject_agent=args.subject_agent,
             )
         if not args.skip_eval:
             stage_conversation_benchmark(

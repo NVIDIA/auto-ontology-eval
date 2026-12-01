@@ -36,6 +36,20 @@ Most of the time is the agentic subject pass. `--verify` and `--subject-agent`
 are both optional and both change what lands, so a score is only comparable to
 another score built with the same flags.
 
+**Every 100K number in this directory was produced with both on**, which is
+what the command above passes. Reproducing or extending those runs means
+building with both; dropping either is a different experiment, not a cheaper
+version of the same one. Neither is on by default — `--subject-agent` is
+simply off when omitted, and `--verify` falls back to the
+`conversation_verify_enabled` feature flag, which is off, so the build logs
+`Verification is off by configuration.` and carries on without failing.
+
+`main.py` takes both and passes them to its semantic stage. It used to take
+neither, so the command below — the one a reader of this file would type —
+silently built with verification off, which is the one configuration no number
+here was measured on. Step 2 still skips the stage rather than reusing it,
+because a scoring run has no business spending hours rebuilding graphs.
+
 Which is why every build now writes `results/graphs/beam_100K_<n>.json`
 recording what it ran with, and every run summary carries a `graphs` block
 copied from those files. A conversation with no record reads as `null` rather
@@ -48,7 +62,7 @@ measured graph had been built was to read old chat logs.
 
 ```
 .venv/bin/python main.py --database-name beam --skip-migrate --skip-ingest \
-  --scale 100K --eval-workers 4 --run-dir results/beam-agent
+  --skip-semantic --scale 100K --eval-workers 4 --run-dir results/beam-agent
 ```
 
 The ReAct agent answers, with conversation search on: it writes its own
@@ -76,10 +90,19 @@ the same flag and the same rule as the SQL arms, and the reason nothing is
 named by hand: a score filed under a label that describes a configuration it
 was not produced with is worse than no score.
 
-`main.py` on the `beam` database has no graph stage — `--skip-ingest` plus
-`--skip-eval` does nothing at all. `--skip-ingest` is not optional: without it
-the transcripts are re-ingested with `reset=True`, which renumbers turns and
-breaks every citation in the graph.
+Neither skip flag is optional, and both destroy work if left off.
+
+Without `--skip-semantic`, `main.py` runs step 1 again before scoring: it
+rebuilds every graph, wiping each conversation's scope first. That is hours of
+model calls, and the wipe lands before the rebuild, so a run interrupted part
+way leaves the conversations it reached without their vectors. This paragraph
+used to say the opposite — that `beam` has no graph stage — and the command
+above was missing the flag to match. It cost conversation 1's vectors, and
+would have rebuilt all twenty with verification off, since the stage took no
+build flags at the time and the command passed none.
+
+Without `--skip-ingest`, the transcripts are re-ingested with `reset=True`,
+which renumbers turns and breaks every citation in every graph.
 
 Keep `--eval-workers` at 4. At 8 the embeddings endpoint has returned 429 and
 killed a round, and a round that answers fewer than 20 questions **invalidates

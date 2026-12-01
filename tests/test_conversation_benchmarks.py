@@ -161,7 +161,14 @@ def test_conversations_limit_the_semantic_stage_too(
     assert calls == [
         (
             "stage_conversation_semantic",
-            {"setup": BEAM, "scale": "100K", "ids": ["2", "5"], "workers": 1},
+            {
+                "setup": BEAM,
+                "scale": "100K",
+                "ids": ["2", "5"],
+                "workers": 1,
+                "verify": None,
+                "subject_agent": False,
+            },
         )
     ]
 
@@ -200,7 +207,7 @@ def test_transcripts_are_built_at_the_same_time(
     """
     barrier = threading.Barrier(3, timeout=10)
 
-    def build(corpus: str, conversation_id: str, scale: str):
+    def build(corpus: str, conversation_id: str, scale: str, **_: object):
         barrier.wait()
         return types.SimpleNamespace(
             conversation_id=conversation_id, nodes=1, knowledge_edges=1, seconds=0.0
@@ -217,7 +224,7 @@ def test_a_build_that_fails_fails_the_stage(monkeypatch: pytest.MonkeyPatch) -> 
     has no graph, and the eval would then read whatever was in that scope.
     """
 
-    def build(corpus: str, conversation_id: str, scale: str):
+    def build(corpus: str, conversation_id: str, scale: str, **_: object):
         if conversation_id == "2":
             raise RuntimeError("extraction failed on window 7 of 197")
         return types.SimpleNamespace(
@@ -229,6 +236,54 @@ def test_a_build_that_fails_fails_the_stage(monkeypatch: pytest.MonkeyPatch) -> 
         main.stage_conversation_semantic(
             setup=BEAM, scale="500K", ids=["1", "2", "3"], workers=3
         )
+
+
+@pytest.mark.parametrize(
+    ("argv", "verify", "subject_agent"),
+    [
+        ([], None, False),
+        (["--verify", "--subject-agent"], True, True),
+        (["--no-verify"], False, False),
+    ],
+)
+def test_the_build_flags_reach_the_semantic_stage(
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    verify: bool | None,
+    subject_agent: bool,
+) -> None:
+    """These two decide what lands in the graph, so they have to get there.
+
+    The stage took neither for a while and passed neither, so the command this
+    repository's README points at built with verification off -- the one
+    configuration no published number was measured on, reached by typing the
+    documented thing. Omitted stays ``None`` rather than becoming ``False``:
+    the library reads the feature flag in that case, and pinning it here would
+    make a graph stop depending on the row the flag exists to be.
+    """
+    calls = _run(monkeypatch, "--skip-ingest", "--skip-eval", *argv)
+    assert [
+        (name, kwargs["verify"], kwargs["subject_agent"]) for name, kwargs in calls
+    ] == [("stage_conversation_semantic", verify, subject_agent)]
+
+
+def test_the_semantic_stage_hands_the_build_flags_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other half: reaching the stage is no use if it stops there."""
+    seen: list[dict[str, object]] = []
+
+    def build(corpus: str, conversation_id: str, scale: str, **kwargs: object):
+        seen.append(kwargs)
+        return types.SimpleNamespace(
+            conversation_id=conversation_id, nodes=1, knowledge_edges=1, seconds=0.0
+        )
+
+    _stub_builder(monkeypatch, build)
+    main.stage_conversation_semantic(
+        setup=BEAM, scale="100K", ids=["2"], verify=True, subject_agent=True
+    )
+    assert seen == [{"verify": True, "subject_agent": True}]
 
 
 def test_the_three_stages_run_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
