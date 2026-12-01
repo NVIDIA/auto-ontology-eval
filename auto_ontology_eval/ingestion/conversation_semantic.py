@@ -186,7 +186,7 @@ def _record_provenance(
     try:
         from importlib.metadata import version
 
-        library = version("auto-ontology")
+        library = version("auto-ontology-server")
     except Exception:  # pragma: no cover - the version is a nicety, not a key
         library = None
 

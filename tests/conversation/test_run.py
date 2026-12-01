@@ -168,6 +168,9 @@ class TestGraphProvenance:
         assert record["subject_agent"] is True
         assert record["window_chars"] == 12000
         assert record["nodes"] == 416
+        # The distribution is auto-ontology-server; asking for any other name
+        # is swallowed and leaves every record unable to say what built it.
+        assert record["library"] is not None
 
     def test_an_unbuilt_scope_reads_as_unknown_not_as_all_off(
         self, tmp_path: Path
