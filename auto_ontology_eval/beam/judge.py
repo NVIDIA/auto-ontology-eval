@@ -10,14 +10,22 @@ together they are most of the reason the published numbers sit where they do:
 * **the judge is never shown the question** -- see :func:`judge_prompt`;
 * no system message;
 * verdicts are not snapped to three levels;
-* event ordering is scored by rank correlation instead of by nuggets.
+* event ordering is published as a rank correlation rather than as nuggets,
+  though upstream computes both -- see :func:`score_question`.
 
 The first of those is a bug in upstream's code rather than a property of their
 method, and it is the one thing here we do not simply reproduce. Every
 question is judged twice, once with their prompt and once with the question
 supplied, so two model calls per nugget. Both scores are recorded; only the
 first may be set beside BEAM's published table. :func:`judge_prompt` has the
-evidence that it is a bug and the reason the other three are left alone.
+evidence that it is a bug and the reason the other two are left alone.
+
+The last is the one place our *reported* figure departs from theirs. Every
+ability here scores by nuggets, event ordering included, because that is the
+metric every published vendor result uses and a table of vendors is what this
+number is read against. The tau is computed and kept on the row regardless,
+and a run's summary carries ``overall_paper_metric`` alongside its headline --
+that, and only that, is the figure comparable to LIGHT's 0.358.
 
 The judge model is ``gpt-4.1-mini`` at temperature 0. The paper never states
 it -- it says only "an LLM judge (Listing 20)" -- so this comes from upstream's
@@ -161,11 +169,17 @@ def score_question(
 ) -> QuestionResult:
     """Score one answer against its rubric.
 
-    Event ordering is the exception: it is scored by rank correlation over
-    aligned events rather than by the nuggets, which are judged and kept
-    anyway so that a low ordering score can be read against them.
+    Every ability, event ordering included, scores as the mean of its nugget
+    verdicts. Upstream computes both numbers for event ordering -- see
+    ``evaluate_event_ordering`` in ``compute_metrics.py``, which runs the tau
+    calculation and then puts the same rubric through
+    ``unified_llm_judge_base_prompt`` -- and ``report_results.py`` then takes
+    ``tau_norm`` for that one ability and ``llm_judge_score`` for the other
+    nine. Taking the nuggets here keeps one metric across all ten, and is what
+    every published vendor result is scored on; see ``ordering`` for the tau
+    this run would have reported instead.
 
-    Event ordering costs extra model calls: one equivalence check
+    Event ordering costs extra model calls either way: one equivalence check
     per (rubric event, response line) pair until a match is found, before any
     ranking happens.
     """
@@ -180,11 +194,7 @@ def score_question(
         aligned = align_events(rubric, response.split("\n"), ask)
         ordering = ordering_scores(rubric, aligned)
 
-    score = (
-        ordering["tau_norm"]
-        if ordering is not None
-        else mean(v.score for v in verdicts)
-    )
+    score = mean(v.score for v in verdicts)
 
     return QuestionResult(
         conversation_id=conversation_id,

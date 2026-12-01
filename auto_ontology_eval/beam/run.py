@@ -58,7 +58,7 @@ from langchain_core.callbacks import get_usage_metadata_callback
 from .endpoint import make_ask, resolve_judge_model
 from . import judge as instrument
 from .reference import best, column
-from .scoring import ability_means, mean, overall
+from .scoring import ORDERING_ABILITY, ability_means, mean, overall
 
 logger = logging.getLogger(__name__)
 
@@ -295,6 +295,12 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
     back -- which is the only record of what it chose to do, since nothing
     here decided the retrieval in advance. It is also why no context string is
     returned: the agent assembles its own and does not report it.
+
+    Nothing here shapes the prompt. Whether the agent is briefed on the
+    transcript before it searches is the library's
+    ``conversation_briefing_enabled`` flag, and belongs there: a prompt that
+    improved a score from inside the harness would be tuning for the
+    benchmark, and the system it described would not be the shipped one.
     """
     from auto_ontology.retrieval.text_to_sql.main import (
         get_agent_response_with_state,
@@ -419,6 +425,7 @@ def answer_questions(
     tag: str = "agent",
     limit: int | None = None,
     results_dir: Path = RESULTS_DIR,
+    abilities: Sequence[str] | None = None,
 ) -> int:
     """Answer every question with the agent, without scoring.
 
@@ -434,6 +441,9 @@ def answer_questions(
     theirs, and this answers with the system under test.
     """
     rows = load_questions(scale, ids)
+    if abilities is not None:
+        wanted = set(abilities)
+        rows = [row for row in rows if row["ability"] in wanted]
     if limit is not None:
         rows = rows[:limit]
     if not rows:
@@ -574,6 +584,39 @@ def _answer_settings(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return settings
 
 
+def _ordering_metric(
+    results: Sequence[dict[str, Any]],
+    scored: Sequence[tuple[str, str, float]],
+) -> dict[str, Any]:
+    """Event ordering by the paper's metric, and the overall it would produce.
+
+    Upstream computes both numbers for this ability and publishes the tau; we
+    score the nuggets and publish that. Rather than argue which is right, both
+    are reported, and a reader comparing against a given table can pick the one
+    that table was built with.
+
+    Returns nothing at all when the run had no event-ordering question, so a
+    partial run cannot show a paper-metric overall that no tau went into.
+    """
+    taus = [
+        r["ordering"]["tau_norm"]
+        for r in results
+        if r.get("ordering") and "tau_norm" in r["ordering"]
+    ]
+    if not taus:
+        return {}
+
+    tau_mean = mean(taus)
+    swapped = [
+        (conversation_id, ability, tau_mean if ability == ORDERING_ABILITY else score)
+        for conversation_id, ability, score in scored
+    ]
+    return {
+        "event_ordering_tau_norm": tau_mean,
+        "overall_paper_metric": overall(swapped),
+    }
+
+
 def judge_answers(
     *,
     scale: str,
@@ -662,6 +705,14 @@ def judge_answers(
         ),
         "ability_means": ability_means(scored),
         "overall": overall(scored),
+        # Event ordering twice over, because the field disagrees about how to
+        # score it and the two answers are 40-odd points apart. ``overall``
+        # above scores it by nuggets, like the other nine abilities and like
+        # every published vendor result. These two carry the paper's own
+        # choice, ``tau_norm``, which is what its printed averages contain --
+        # so ``overall_paper_metric`` is the only figure here that can be read
+        # against LIGHT's 0.358, and the only one that should be.
+        **_ordering_metric(results, scored),
         "seconds": round(seconds, 1),
     }
     (out_dir / f"{tag}_summary.json").write_text(json.dumps(summary, indent=2))
@@ -759,16 +810,29 @@ def _report(summary: dict[str, Any]) -> None:
             logger.info("  %-26s %6.3f", ability, means[ability])
 
     logger.info("%s", "-" * 58)
+    # Gapped against the paper-metric overall, not the headline. The paper's
+    # columns score event ordering by tau, so the headline -- which scores it
+    # by nuggets, for parity with the vendors -- is some 4 points higher for
+    # reasons that have nothing to do with the run. Subtracting it from 0.358
+    # would be the very comparison this module warns about everywhere else.
+    ours = summary.get("overall_paper_metric", summary["overall"])
     for method, label in (("rag", "BEAM RAG baseline"), ("light", "BEAM LIGHT")):
         who, score = best(method)
         logger.info(
             "  %-26s %6.3f %+8.3f  (%s)",
             label,
             score,
-            summary["overall"] - score,
+            ours - score,
             who,
         )
-    logger.info("  %-26s %6.3f", "OVERALL", summary["overall"])
+    logger.info("  %-26s %6.3f", "OVERALL (nuggets)", summary["overall"])
+    if "overall_paper_metric" in summary:
+        logger.info(
+            "  %-26s %6.3f   (event ordering by tau %.3f)",
+            "OVERALL (paper metric)",
+            summary["overall_paper_metric"],
+            summary["event_ordering_tau_norm"],
+        )
     if len(means) < 10:
         logger.warning(
             "Only %d of 10 abilities have questions -- this number is not "

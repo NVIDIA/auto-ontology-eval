@@ -78,9 +78,14 @@ class Verdict:
 class QuestionResult:
     """One question's result.
 
-    *score* is the mean of *verdicts* everywhere except event ordering, where
-    it is the rank correlation. Measured with BEAM's own judge, so it is on
-    the same scale as their published table.
+    *score* is the mean of *verdicts* on every ability, event ordering
+    included. Measured with BEAM's own judge prompt and judge model, so a
+    verdict here is the same verdict their harness would record.
+
+    The headline that *score* aggregates into is therefore not directly
+    comparable to the paper's printed averages, which take ``tau_norm`` for
+    event ordering and nuggets for the other nine. See *ordering*, which
+    carries the tau for exactly that comparison.
     """
 
     conversation_id: str
@@ -90,7 +95,10 @@ class QuestionResult:
     score: float
     verdicts: tuple[Verdict, ...]
 
-    #: Rank-correlation detail, on event-ordering questions only.
+    #: Rank-correlation detail, on event-ordering questions only, and kept
+    #: out of *score*. This is what the paper puts in its table for this one
+    #: ability, so it is reported beside the run rather than dropped: it is the
+    #: only figure that can be read against the paper's 0.358.
     #: ``None`` elsewhere rather than an empty dict, so a row
     #: that simply was not scored that way is distinguishable from one that was
     #: and scored zero.

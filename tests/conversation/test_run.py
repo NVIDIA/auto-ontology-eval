@@ -17,6 +17,47 @@ from pathlib import Path
 import pytest
 
 
+class TestOrderingMetric:
+    """Both event-ordering numbers reach the summary, and neither contaminates
+    the other.
+
+    The headline scores event ordering by nuggets, for parity with the vendors.
+    The paper scores it by tau. A run reports both because a reader comparing
+    against a published table has to know which table it was built with.
+    """
+
+    @staticmethod
+    def _rows(tau: float) -> tuple[list[dict], list[tuple[str, str, float]]]:
+        """One ability scored 1.0, event ordering scored 0.6 by its nuggets."""
+        results = [
+            {"ability": "abstention", "score": 1.0},
+            {"ability": "event_ordering", "score": 0.6, "ordering": {"tau_norm": tau}},
+        ]
+        scored = [("1", r["ability"], r["score"]) for r in results]
+        return results, scored
+
+    def test_the_paper_metric_overall_swaps_only_event_ordering(self) -> None:
+        from auto_ontology_eval.beam.run import _ordering_metric
+
+        results, scored = self._rows(0.2)
+        got = _ordering_metric(results, scored)
+
+        assert got["event_ordering_tau_norm"] == pytest.approx(0.2)
+        # Abstention keeps its nugget score; only event ordering is replaced.
+        assert got["overall_paper_metric"] == pytest.approx((1.0 + 0.2) / 2)
+
+    def test_a_run_without_event_ordering_reports_no_paper_metric(self) -> None:
+        """Not zero, and not the headline wearing another name.
+
+        A partial run that never asked an ordering question has no tau to
+        report, and a ``overall_paper_metric`` equal to the headline would read
+        as though the paper's metric had agreed with it.
+        """
+        from auto_ontology_eval.beam.run import _ordering_metric
+
+        assert _ordering_metric([{"ability": "abstention", "score": 1.0}], []) == {}
+
+
 def test_rounds_must_all_score_the_expected_questions() -> None:
     """Pooling them would compare two question sets and call it noise."""
     from auto_ontology_eval.beam.run import _require_one_question_set

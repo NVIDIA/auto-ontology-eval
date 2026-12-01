@@ -68,6 +68,30 @@ def scoring_and_matching(score: float):
     return ask
 
 
+#: The three events the ordering tests use. Words rather than letters so the
+#: stub below can find them in a prompt without matching the prompt's own text.
+EVENTS = ("alpha", "beta", "gamma")
+
+
+def pairing_identical_events(score: float):
+    """An ``Ask`` whose equivalence classifier pairs only identical events.
+
+    ``scoring_and_matching`` answers yes to every pair, which makes
+    ``align_events`` hand the first response line the first rubric event and
+    the second the second -- so the aligned list comes out in the rubric's own
+    order whatever order the response was in, and any ordering under test is
+    destroyed before it reaches the tau.
+    """
+
+    def ask(prompt: str, *, system: str | None = None) -> str:
+        if system is None:
+            return verdict(score)
+        named = {event for event in EVENTS if event in prompt}
+        return "yes" if len(named) == 1 else "no"
+
+    return ask
+
+
 class TestPrompt:
     def test_substitution_leaves_the_literal_json_braces_alone(self) -> None:
         """``str.replace``, not ``str.format``.
@@ -253,28 +277,31 @@ def test_an_unparseable_reply_is_retried_then_raised_not_scored_zero() -> None:
     assert len(ask.sent) == 3
 
 
-def test_event_ordering_is_scored_by_rank_correlation_not_by_nuggets() -> None:
-    """The fourth difference, and the one that changes an ability outright.
+def test_event_ordering_scores_by_nuggets_and_reports_tau_beside_it() -> None:
+    """The one ability where the field and the paper disagree on the metric.
 
-    The nugget verdicts still happen and are still recorded -- upstream
-    computes both -- but the question's score is ``tau_norm``.
+    Upstream computes both and prints ``tau_norm``; we score the nuggets, as
+    every published vendor result does, and keep the tau on the row. Both have
+    to survive, so both are asserted.
     """
-    # Every nugget satisfied, and the events given back in the rubric's own
-    # order, so the two numbers are distinguishable only if the right one wins.
-    ask = scoring_and_matching(1.0)
+    # Every nugget satisfied, but the events handed back in exactly the wrong
+    # order. That is what tells the two numbers apart: nuggets see three events
+    # that should be mentioned and are, tau sees a perfect inversion.
+    ask = pairing_identical_events(1.0)
     result = score_question(
         conversation_id="7",
         ability="event_ordering",
         question="In what order?",
-        response="a\nb\nc",
-        rubric=["a", "b", "c"],
+        response="\n".join(reversed(EVENTS)),
+        rubric=list(EVENTS),
         ask=ask,
     )
     assert result.ordering is not None
-    assert result.score == pytest.approx(result.ordering["tau_norm"])
     assert result.score == pytest.approx(1.0)
-    # Reported alongside, and deliberately not the score.
-    assert result.ordering["final_score"] == pytest.approx(1.0)
+    assert result.ordering["tau_norm"] == pytest.approx(0.0)
+    # The point of the test: the row carries the metric it is not scored on,
+    # because that is the only figure comparable to the paper's table.
+    assert result.score != pytest.approx(result.ordering["tau_norm"])
 
 
 def test_equivalence_accepts_any_reply_containing_yes() -> None:

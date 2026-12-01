@@ -248,6 +248,34 @@ Four things this table says.
   one vector and everything it invented at the bottom of the other, which reads
   as anti-correlation. Scoring near 0.5 here would already be an improvement.
 
+### The one metric that is not theirs
+
+Our headline scores event ordering by its rubric nuggets. The paper's table
+above scores that one ability by `tau_norm` instead.
+
+Upstream computes both. `evaluate_event_ordering` in `compute_metrics.py` runs
+the rank correlation and then puts the same rubric through
+`unified_llm_judge_base_prompt`, storing the result as `llm_judge_score`;
+`report_results.py` then takes `tau_norm` for event ordering and
+`llm_judge_score` for the other nine. So the nugget figure is BEAM's own, and
+BEAM declines to publish it.
+
+Every vendor result we are ranked against publishes the nugget figure. Cognee
+reports `beam_rubric` as its headline with `kendall_tau` beside it; mem0 scores
+nuggets and calls tau "additional"; Hindsight implements tau and then states
+in `score_result` that all categories are scored by nuggets "NOT Kendall-tau —
+for head-to-head parity with mem0/the field". Mastra and past.dev publish
+neither the metric nor an artifact to infer it from.
+
+Both numbers are therefore on every run:
+
+| Summary key | Event ordering by | Compare against |
+|---|---|---|
+| `overall` | rubric nuggets | other vendors' published scores |
+| `overall_paper_metric` | `tau_norm`, reported with `event_ordering_tau_norm` | **the table above, including 0.358** |
+
+At 100K the gap between them is about four points, and none of it is the run.
+
 ## Layout
 
 ```

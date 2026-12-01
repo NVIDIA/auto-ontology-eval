@@ -113,5 +113,9 @@ rather than with the code.
 Synthetic and two-party: one user, one assistant, across sittings. Scored the
 way the paper scored it, against the **0.358** their own memory system reached
 at 100K — their judge prompt, the judge model their code hardcodes and a
-single pass — so none of those is a command-line flag. See
+single pass — so none of those is a command-line flag. The one departure is
+event ordering, where the headline uses the rubric nuggets that every
+published vendor result uses and the paper's own rank correlation is reported
+beside it as `overall_paper_metric`; that second figure is the one comparable
+to 0.358. See
 [`auto_ontology_eval/beam/config.py`](../auto_ontology_eval/beam/config.py).
