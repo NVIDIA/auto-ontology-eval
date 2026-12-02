@@ -480,31 +480,6 @@ def _add_conversation_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _reject_unknown_dataset(
-    parser: argparse.ArgumentParser, args: argparse.Namespace
-) -> None:
-    """Fail on a name that is neither a conversation benchmark nor a dataset.
-
-    The dispatch below asks only whether a name is conversational, so anything
-    that is not falls through to the SQL stages -- which means a typo is not a
-    typo, it is a SQL run that ingests, compiles and only then discovers there
-    was never a dataset by that name. Two stages and up to half an hour to
-    report a misspelling.
-
-    Checked here rather than in ``stage_benchmark``, which keeps its own copy of
-    this for callers that reach it directly, and listing both pipelines because
-    a message naming only the SQL datasets is how ``beam`` stays undiscoverable.
-    """
-    if is_conversation_benchmark(args.database_name):
-        return
-
-    from auto_ontology_eval.gym.tasks import DATASETS
-
-    if args.database_name not in DATASETS:
-        known = ", ".join(sorted([*DATASETS, *CONVERSATION_BENCHMARKS]))
-        parser.error(f"unknown --database-name {args.database_name!r}; known: {known}")
-
-
 def _reject_conversation_flags(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
@@ -833,7 +808,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             only = ", ".join(sorted(EVIDENCE_OPTIONAL))
             parser.error(f"--no-evidence is only for {only}, not {args.database_name}")
     _reject_conversation_flags(parser, args)
-    _reject_unknown_dataset(parser, args)
     return args
 
 
