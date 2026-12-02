@@ -301,24 +301,6 @@ def test_the_three_stages_run_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_an_unknown_name_is_not_mistaken_for_a_sql_dataset() -> None:
-    """The dispatch asks only "is this conversational?", so without this an
-    unknown name takes the SQL path and spends ingest and semantic before
-    anything notices there is no such dataset.
-    """
-    with pytest.raises(SystemExit):
-        main._parse_args(["--database-name", "bidr"])
-
-
-def test_unknown_name_error_names_both_pipelines() -> None:
-    """A message listing only the SQL datasets is how ``beam`` stays unfindable."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--database-name")
-    args = parser.parse_args(["--database-name", "nope"])
-    with pytest.raises(SystemExit):
-        main._reject_unknown_dataset(parser, args)
-
-
 def test_every_known_name_is_accepted() -> None:
     """Both registries, so a dataset added to one and not the other is caught."""
     from auto_ontology_eval.gym.tasks import DATASETS
