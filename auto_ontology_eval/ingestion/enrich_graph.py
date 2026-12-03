@@ -342,7 +342,7 @@ def apply_metadata(database_name: str, benchmark_name: str | None = None) -> Non
                 }
             )
 
-    apply_metadata_batch(database_name, table_rows, column_rows)
+    apply_metadata_batch(database_name, table_rows, column_rows, certify=True)
 
     logger.info(
         "Applied metadata: %d table description(s), %d column description(s), "
