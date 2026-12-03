@@ -286,9 +286,8 @@ def _read_description_csv(csv_path: Path) -> list[dict[str, Any]]:
     ``name`` is the real DB column (so it matches the catalog's ``Column`` rows),
     ``description`` is ``column_description`` and ``value_description`` joined by
     a comma, and ``value_examples`` is left ``None`` (BIRD gives prose, not
-    discrete values). A ``value_description`` that is exactly ``not useful``
-    (case-insensitive) is dropped from the description — it's an annotator note
-    with no signal — but the column entry is still kept.
+    discrete values). A ``value_description`` of ``not useful`` is kept as is;
+    semantic compilation reads it to flag the column.
     """
     try:
         raw = csv_path.read_text(encoding="utf-8-sig")
@@ -307,11 +306,10 @@ def _read_description_csv(csv_path: Path) -> list[dict[str, Any]]:
 
         col_desc = _clean_cell(norm.get("column_description"))
         val_desc = _clean_cell(norm.get("value_description"))
-        # Drop annotator "not useful" notes: they carry no signal (they flag
-        # opaque ID/redundant columns), but the column itself must stay — some
-        # (e.g. card_games.cards.uuid) are join keys used by many gold queries.
-        if val_desc.lower() == "not useful":
-            val_desc = ""
+        # The annotator "not useful" note is kept: semantic compilation reads it
+        # to flag the column, which then gets no attribute or semantic FK.
+        # Declared keys are never flagged, so join keys such as
+        # card_games.cards.uuid keep their joins.
         description = ", ".join(p for p in (col_desc, val_desc) if p) or None
 
         columns.append(

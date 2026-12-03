@@ -82,9 +82,10 @@ inputs/extra_prompts/bird/                         # precomputed inputs supplied
 CSVs, in the shape [`enrich_graph.apply_metadata`](../../auto_ontology_eval/ingestion/enrich_graph.py)
 consumes, so column meanings and value descriptions reach the Postgres catalog
 and from there the text-to-SQL prompt. A `value_description` cell that reads
-exactly `not useful` is dropped (it's an annotator note about an opaque column)
-but the column entry is kept, since some of those columns are join keys many
-gold queries need. The semantic compile can describe columns BIRD leaves
+`not useful` is kept: the semantic compile reads it to flag the column, which
+then gets no attribute or semantic FK. Declared keys are never flagged, since
+some of those columns (e.g. `card_games.cards.uuid`) are join keys many gold
+queries need. The semantic compile can describe columns BIRD leaves
 undocumented after profiling their values.
 
 ## Configure
