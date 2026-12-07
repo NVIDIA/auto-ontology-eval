@@ -196,7 +196,7 @@ def test_init_session():
         patch.object(server_mod, "_CONNECTORS", {"alien": [MagicMock()]}),
         patch.object(
             server_mod, "auto_ontology_create_session", return_value=mock_sess
-        ),
+        ) as mock_create,
         patch.object(app.router, "lifespan_context", _noop_lifespan),
     ):
         with TestClient(app) as client:
@@ -214,6 +214,7 @@ def test_init_session():
     assert data["task_id"] == "task-001"
     assert "session_id" in data
     assert data["adk_available"] is True
+    assert mock_create.call_args.kwargs["shorten_answer"] is True
 
 
 def test_run_session_submit_only():
@@ -445,14 +446,6 @@ def test_one_submit_per_turn():
 
     assert resp.status_code == 200
     assert resp.json()["state"]["_submitted_this_phase"] is True
-
-
-def test_semantic_probe_options_are_passed_only_when_enabled(monkeypatch):
-    monkeypatch.delenv("SEMANTIC_PROBE", raising=False)
-    assert server_mod._semantic_probe_options() == {}
-
-    monkeypatch.setenv("SEMANTIC_PROBE", "1")
-    assert server_mod._semantic_probe_options() == {"semantic_probe": True}
 
 
 def test_exec_err_flg_preserved():

@@ -197,19 +197,6 @@ _ADK_DIR = Path(
 _kb_children_cache: dict[str, dict[int, list[int]]] = {}
 
 
-def _semantic_probe_options() -> dict[str, bool]:
-    """Opt-in clarify reads of the semantic layer, which cost no coins.
-
-    SEMANTIC_PROBE shows the clarify decision what Auto Ontology
-    defines for the question's terms and how their tables join. Nothing is
-    passed while it is off, so an Auto Ontology pin without the option still runs.
-    """
-    flag = os.environ.get("SEMANTIC_PROBE", "").strip().lower()
-    if flag not in ("1", "true", "yes"):
-        return {}
-    return {"semantic_probe": True}
-
-
 # db_name arrives in the /init_session request body and is interpolated into a
 # filesystem path below, so it is constrained to the shape BIRD-Interact
 # database names actually take. Anything else would let a caller walk out of
@@ -730,7 +717,8 @@ async def init_session(req: InitSessionRequest):
         # BIRD-Interact answers are graded by a result checker, so enable cast
         # rewriting / numeric type flip on the debug attempt.
         numeric_type_alignment=True,
-        **_semantic_probe_options(),
+        # The checker compares result columns, so extra or reordered columns fail.
+        shorten_answer=True,
     )
     put_session(sess)
     if budget is not None:
