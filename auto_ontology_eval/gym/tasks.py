@@ -47,6 +47,9 @@ SERVER_FOR_ARM: dict[Arm, str] = {
 # The ReAct arm: Auto Ontology's ReAct agent as a Gym Agent Server
 # (responses_api_agents/auto_ontology_agent), graded by schema_only_sql.
 REACT_ARM: Arm = "react"
+# Where the ReAct agent reads its task: the activation's metadata, one JSON object.
+# Keep in step with TASK_METADATA_KEY in responses_api_agents/auto_ontology_agent/app.py.
+REACT_TASK_METADATA_KEY = "auto_ontology_task"
 ARMS: tuple[Arm, ...] = (*SERVER_FOR_ARM, REACT_ARM)
 
 
@@ -250,16 +253,17 @@ def build_records(
             "id": raw_id,
         }
         if arm == REACT_ARM:
-            # The ReAct agent writes its own prompts from the task, which the
-            # Environment Server gives it in the seed's agent context.
-            record["agent_context"] = {
-                "agent": {
-                    "values": {
+            # The ReAct agent writes its own prompts from the task, which it
+            # reads from the activation's metadata: Gym's seed carries none.
+            # Metadata values are strings, so the task is one JSON object.
+            record["responses_create_params"]["metadata"] = {
+                REACT_TASK_METADATA_KEY: json.dumps(
+                    {
                         "question": question,
                         "evidence": evidence_text,
                         "database": db_id,
                     }
-                }
+                )
             }
         yield record
 
