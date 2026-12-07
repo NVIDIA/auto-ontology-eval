@@ -774,7 +774,7 @@ def apply_saved_descriptions(
                 updated_attributes.append(updated)
             else:
                 logger.warning("  %s.%s: attribute patch reported no change", *key)
-        embedder = build_semantic_embedder(database_name, reset=False)
+        embedder = build_semantic_embedder(database_name)
         if embedder is None:
             logger.warning(
                 "Semantic embedding disabled — %d attribute description(s) written to "
