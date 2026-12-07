@@ -55,13 +55,13 @@ from auto_ontology_eval.gym.model_routing import (  # noqa: E402
 route_through_gym()
 tag_rollout_requests()
 
-from nemo_gym.core.episode_context import current_rollout_id  # noqa: E402
-from nemo_gym.metrics.reward_profile import (  # noqa: E402
+from nemo_gym.rollout_correlation import current_rollout_id  # noqa: E402
+from nemo_gym.reward_profile import (  # noqa: E402
     compute_pass_majority_metrics,
     compute_subset_metrics,
     highest_k_metrics,
 )
-from nemo_gym.server_runtime.base_resources_server import (  # noqa: E402
+from nemo_gym.base_resources_server import (  # noqa: E402
     BaseResourcesServerConfig,
     BaseVerifyRequest,
     BaseVerifyResponse,

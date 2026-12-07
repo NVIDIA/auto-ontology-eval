@@ -13,10 +13,10 @@ dependencies = [
     # pandas, fastapi, ...) come in through this package. Do not redeclare them
     # here: a second copy drifts out of sync with what Auto Ontology is tested
     # against. List only what this project needs on top of it.
-    # Auto Ontology's main at fc1727b7: the ReAct agent this arm runs,
+    # Auto Ontology's main at ab1c52eb: the ReAct agent this arm runs,
     # NVIDIA/auto-ontology#543, which accepts the openai version nemo-gym pins,
     # and NVIDIA/auto-ontology#774, whose conversation sources the ingest reads.
-    "auto-ontology-server @ git+https://github.com/NVIDIA/auto-ontology.git@23fdd38c5839318d20772fb42c96821fa341cf47",
+    "auto-ontology-server @ git+https://github.com/NVIDIA/auto-ontology.git@ab1c52ebeadf6ab9580efacc4fb259762c53123d",
     # Imported directly by bird_interact/bird_interact_http.py. Also reachable
     # transitively through Auto Ontology, but not as part of its contract.
     "sqlglot>=30.12.0",
