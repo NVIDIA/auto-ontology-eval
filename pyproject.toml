@@ -26,9 +26,7 @@ dependencies = [
     "huggingface-hub>=1.28.0",
     # Charts in scripts/bird_interact/analyze_bird_interact.py
     "matplotlib>=3.11.1",
-    # NeMo Gym's main: the Auto Ontology Agent Server needs its agent sessions and sandbox library, which no release
-    # has yet (0.7.0 predates them). Move to the next release once it is out.
-    "nemo-gym @ git+https://github.com/NVIDIA-NeMo/Gym.git@5d6429f5b1362af47954d8cf72f03cbe443ff941",
+    "nemo-gym==0.7.0",
 ]
 
 [dependency-groups]
