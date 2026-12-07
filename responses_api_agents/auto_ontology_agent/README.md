@@ -64,8 +64,10 @@ names in `.env`. The key comes from the agent's config.
    uv run python scripts/build_gym_tasks.py --dataset bird --arm react --limit 200
    ```
 
-   The rows carry the question, the evidence and the database in their
-   `agent_context`, and no schema dump.
+   The rows carry the question, the evidence and the database as a JSON object
+   in `responses_create_params.metadata["auto_ontology_task"]`, and no schema
+   dump. Gym 0.7.0's seed carries no task data, so the agent reads the task from
+   its one activation.
 
 2. Run the arm. Give the embedding key as `auto_ontology_api_key` in
    `env.yaml` or as an override:
@@ -86,12 +88,6 @@ The sandboxes run on the host network. A sandbox then reaches the policy's
 Model Server at Gym's own address, which a host firewall often closes to
 Docker's bridge. Since the sandboxes share loopback, the agent starts each
 sandbox's catalog on its own random port.
-
-Gym builds each server's venv with the parent's nemo-gym. A nemo-gym installed
-from a Git commit cannot be installed there by version, so install that commit
-from a local checkout instead: `uv pip install --no-deps -e <gym checkout at
-that commit>`. Without it the servers fail to start with "No solution found when
-resolving dependencies".
 
 ## Settings
 

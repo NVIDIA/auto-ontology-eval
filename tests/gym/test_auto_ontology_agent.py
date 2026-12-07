@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -15,16 +16,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
-from nemo_gym.agents import AgentSeedSessionRequest, check_agent_seed_rejected
-from nemo_gym.client import ServerClient
-from nemo_gym.config import ModelServerRef
-from nemo_gym.core import EpisodeId, NeMoGymResponseCreateParamsNonStreaming, TaskId
-from nemo_gym.sandbox import (
-    DirectSandboxConnection,
-    SandboxAccess,
-    SandboxExecResult,
-    SandboxSpec,
-)
+from nemo_gym.base_responses_api_agent import AgentSeedSessionRequest
+from nemo_gym.config_types import ModelServerRef
+from nemo_gym.episode_types import EpisodeId, TaskId
+from nemo_gym.openai_utils import NeMoGymResponseCreateParamsNonStreaming
+from nemo_gym.sandbox import SandboxExecResult, SandboxSpec
+from nemo_gym.sandbox.access import DirectSandboxConnection, SandboxAccess
+from nemo_gym.server_utils import ServerClient
 from auto_ontology_eval.gym.react_runner import (
     MODEL_SERVER_API_KEY,
     episode_environment,
@@ -32,6 +30,7 @@ from auto_ontology_eval.gym.react_runner import (
 from responses_api_agents.auto_ontology_agent import app as agent_app
 from responses_api_agents.auto_ontology_agent.app import (
     START_CATALOG,
+    TASK_METADATA_KEY,
     AutoOntologyAgent,
     AutoOntologyAgentConfig,
     AutoOntologySessionState,
@@ -74,14 +73,25 @@ def _seed(**kwargs: Any) -> AgentSeedSessionRequest:
         agent_session_id="session",
         episode_id=EpisodeId(rollout_id="rollout"),
         task_id=TaskId(taskset="auto_ontology_react", task_id="bird-1"),
-        **{"agent_context": {"values": TASK}, **kwargs},
+        **kwargs,
+    )
+
+
+def _body(
+    task: dict[str, Any] | None = TASK, **kwargs: Any
+) -> NeMoGymResponseCreateParamsNonStreaming:
+    """An activation, with the task in its metadata as the task builder writes it."""
+    metadata = {} if task is None else {TASK_METADATA_KEY: json.dumps(task)}
+    return NeMoGymResponseCreateParamsNonStreaming(
+        input="ignored: the agent writes its own prompts", metadata=metadata, **kwargs
     )
 
 
 @pytest.fixture
 def sandbox(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """The sandbox the agent starts: its catalog starts, and nothing else runs in it."""
+    """The sandbox the agent starts: its commands succeed, and nothing else runs in it."""
     sandbox = AsyncMock()
+    sandbox.provider = AsyncMock()
     sandbox.exec.return_value = SandboxExecResult(stdout="", stderr="", return_code=0)
     monkeypatch.setattr(
         AutoOntologyAgent, "resolve_model_base_url", lambda *args, **kwargs: MODEL_URL
@@ -94,12 +104,12 @@ def sandbox(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(
         agent_app, "resolve_provider_config", lambda ref, config: config[ref]
     )
-    monkeypatch.setattr(agent_app, "create_provider", lambda config: AsyncMock())
+    monkeypatch.setattr(agent_app, "create_provider", lambda config: sandbox.provider)
     monkeypatch.setattr(agent_app, "AsyncSandbox", MagicMock(return_value=sandbox))
     return sandbox
 
 
-def test_a_seed_with_a_task_sandbox_is_refused() -> None:
+async def test_a_seed_with_a_task_sandbox_is_refused(sandbox: AsyncMock) -> None:
     seed = _seed(
         sandbox_access=SandboxAccess(
             connection=DirectSandboxConnection(
@@ -108,21 +118,51 @@ def test_a_seed_with_a_task_sandbox_is_refused() -> None:
             workdir="/app",
         )
     )
-    assert "its own sandbox" in check_agent_seed_rejected(
-        _agent().setup_webserver(), seed
+    with pytest.raises(HTTPException, match="its own sandbox") as refused:
+        await _agent()._seed_agent_session_state(seed)
+    assert refused.value.status_code == 422
+    sandbox.start.assert_not_awaited()
+
+
+async def test_a_loopback_model_url_is_refused_for_a_remote_sandbox(
+    sandbox: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        AutoOntologyAgent,
+        "resolve_model_base_url",
+        lambda *args, **kwargs: "http://127.0.0.1:9000/v1",
     )
-
-
-def test_a_seed_without_the_task_is_refused() -> None:
-    seed = _seed(agent_context=None)
-    assert "question: Field required" in check_agent_seed_rejected(
-        _agent().setup_webserver(), seed
+    monkeypatch.setattr(
+        agent_app,
+        "resolve_provider_config",
+        lambda ref, config: {"daytona": {}},
     )
+    with pytest.raises(HTTPException, match="loopback") as refused:
+        await _agent()._seed_agent_session_state(_seed())
+    assert refused.value.status_code == 422
+    sandbox.start.assert_not_awaited()
 
 
-def test_a_seed_with_an_unknown_task_key_is_refused() -> None:
-    seed = _seed(agent_context={"values": {**TASK, "schema": "CREATE TABLE t"}})
-    assert "schema" in check_agent_seed_rejected(_agent().setup_webserver(), seed)
+async def test_an_activation_without_the_task_is_refused() -> None:
+    with pytest.raises(HTTPException, match=TASK_METADATA_KEY) as refused:
+        agent_app.parse_task(_body(task=None))
+    assert refused.value.status_code == 422
+
+
+async def test_an_activation_with_an_unknown_task_key_is_refused() -> None:
+    with pytest.raises(HTTPException, match="schema") as refused:
+        agent_app.parse_task(_body(task={**TASK, "schema": "CREATE TABLE t"}))
+    assert refused.value.status_code == 422
+
+
+async def test_an_activation_missing_a_task_field_is_refused() -> None:
+    with pytest.raises(HTTPException, match="question") as refused:
+        agent_app.parse_task(_body(task={"database": "california_schools"}))
+    assert refused.value.status_code == 422
+
+
+def _catalog_starts(sandbox: AsyncMock) -> list[Any]:
+    return [c for c in sandbox.exec.await_args_list if c.args == (START_CATALOG,)]
 
 
 async def test_seed_starts_the_image_and_its_catalog_and_close_stops_it(
@@ -132,23 +172,22 @@ async def test_seed_starts_the_image_and_its_catalog_and_close_stops_it(
 
     state = await agent._seed_agent_session_state(_seed())
 
-    assert state.task.database == "california_schools"
     [spec] = sandbox.start.await_args.args
     assert isinstance(spec, SandboxSpec)
     assert spec.image == "auto-ontology-eval/agent:bird"
     # Long enough for setup, the episode and its close.
     assert spec.ttl_s == 300 + 1800 + 2 * 60
-    [start] = sandbox.exec.await_args_list
-    assert start.args == (START_CATALOG,)
+    [start] = _catalog_starts(sandbox)
     assert start.kwargs["timeout_s"] == 300
     assert 20000 <= int(start.kwargs["env"]["POSTGRES_PORT"]) < 60000
     assert state.catalog_port == int(start.kwargs["env"]["POSTGRES_PORT"])
-    assert state.session.owns_sandbox
+    assert state.session_dir.startswith("/tmp/auto-ontology-sessions/")
+    sandbox.exec.assert_any_await(f"mkdir -p {state.session_dir}", timeout_s=300)
 
     closed = await agent._close_agent_session_state(state)
 
     sandbox.stop.assert_awaited_once()
-    assert closed.cleanup_confirmed is True
+    sandbox.provider.aclose.assert_awaited_once()
     # No episode ran, so nothing was captured.
     assert "observation_capture_failed" in {
         gap.code for gap in closed.agent_observations.gaps
@@ -162,17 +201,32 @@ async def test_a_catalog_that_does_not_start_fails_the_seed_and_stops_the_sandbo
         stdout="", stderr="no PGDATA", return_code=1
     )
 
+    # The session directory is the first command to fail here.
     with pytest.raises(RuntimeError, match="no PGDATA"):
         await _agent()._seed_agent_session_state(_seed())
 
-    # Each attempt takes another port before the seed gives up.
-    starts = [c for c in sandbox.exec.await_args_list if c.args == (START_CATALOG,)]
-    assert len(starts) == 3
+    sandbox.stop.assert_awaited_once()
+    sandbox.provider.aclose.assert_awaited_once()
+
+
+async def test_each_catalog_attempt_takes_another_port_before_the_seed_gives_up(
+    sandbox: AsyncMock,
+) -> None:
+    sandbox.exec.side_effect = [
+        SandboxExecResult(stdout="", stderr="", return_code=0),
+        *[SandboxExecResult(stdout="", stderr="no PGDATA", return_code=1)] * 3,
+    ]
+
+    with pytest.raises(RuntimeError, match="no PGDATA"):
+        await _agent()._seed_agent_session_state(_seed())
+
+    assert len(_catalog_starts(sandbox)) == 3
     sandbox.stop.assert_awaited_once()
 
 
 async def test_a_taken_port_is_retried_on_another(sandbox: AsyncMock) -> None:
     sandbox.exec.side_effect = [
+        SandboxExecResult(stdout="", stderr="", return_code=0),
         SandboxExecResult(
             stdout="", stderr="could not bind: address in use", return_code=1
         ),
@@ -181,67 +235,43 @@ async def test_a_taken_port_is_retried_on_another(sandbox: AsyncMock) -> None:
 
     state = await _agent()._seed_agent_session_state(_seed())
 
-    ports = [
-        int(c.kwargs["env"]["POSTGRES_PORT"]) for c in sandbox.exec.await_args_list
-    ]
+    ports = [int(c.kwargs["env"]["POSTGRES_PORT"]) for c in _catalog_starts(sandbox)]
     assert len(ports) == 2
     assert state.catalog_port == ports[1]
 
 
-class _FakeSession:
-    """A sandbox session that stages the activation, then collects ``result`` as the runner would write it."""
-
-    def __init__(self, result: dict[str, Any]) -> None:
-        self.session_dir = "/tmp/auto-ontology-sessions/s1"
-        self.sandbox = object()
-        self.result = result
-        self.uploads: dict[str, str] = {}
-        self.argv: list[str] = []
-        self.runs = 0
-
-    async def execute(self, *, stage_activation, collect, timeout, close_timeout):  # noqa: ANN001
-        self.runs += 1
-        self.argv = (await stage_activation()).argv
-        return await collect()
-
-    async def read_output_log(self) -> str:
-        return ""
-
-
 @pytest.fixture
-def staged(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+def episode(sandbox: AsyncMock, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
+    """Seat the agent's one seeded session, with a sandbox that runs the episode as the runner would."""
+
     files: dict[str, str] = {}
+    runs: list[str] = []
 
-    async def upload_text(sandbox: object, *, path: str, text: str) -> None:
-        files[path] = text
+    async def upload(local_path: Path, remote_path: str) -> None:
+        files[remote_path] = Path(local_path).read_text(encoding="utf-8")
 
-    async def read_text(sandbox: object, *, path: str) -> str:
-        return files[path]
+    async def download(remote_path: str, local_path: Path) -> None:
+        Path(local_path).write_text(files[remote_path], encoding="utf-8")
 
-    monkeypatch.setattr(agent_app, "upload_text", upload_text)
-    monkeypatch.setattr(agent_app, "read_text", read_text)
-    return files
+    async def exec_(command: str, **kwargs: Any) -> SandboxExecResult:
+        runs.append(command)
+        return SandboxExecResult(stdout="", stderr="", return_code=0)
 
-
-@pytest.fixture
-def activate(monkeypatch: pytest.MonkeyPatch, staged: dict[str, str]):  # noqa: ANN201
-    """Seat ``session`` in the agent's one seeded session, as the seed would have."""
+    sandbox.upload.side_effect = upload
+    sandbox.download.side_effect = download
+    sandbox.exec.side_effect = exec_
 
     def seat(
-        agent: AutoOntologyAgent, session: _FakeSession
+        agent: AutoOntologyAgent, result: dict[str, Any]
     ) -> AutoOntologySessionState:
-        seed = _seed()
         state = AutoOntologySessionState(
-            request=seed,
-            task=agent.parse_agent_context(seed),
-            session=session,  # type: ignore[arg-type]
+            request=_seed(),
+            provider=sandbox.provider,
+            sandbox=sandbox,
+            session_dir="/tmp/auto-ontology-sessions/s1",
             catalog_port=34567,
         )
-        monkeypatch.setattr(
-            AutoOntologyAgent,
-            "resolve_model_base_url",
-            lambda *args, **kwargs: MODEL_URL,
-        )
+        files[f"{state.session_dir}/result.json"] = json.dumps(result)
         monkeypatch.setattr(
             AutoOntologyAgent, "_require_agent_session", lambda self, session_id: state
         )
@@ -250,9 +280,10 @@ def activate(monkeypatch: pytest.MonkeyPatch, staged: dict[str, str]):  # noqa: 
             "_agent_session_id_from_request",
             lambda self, request: "session",
         )
-        staged[f"{session.session_dir}/result.json"] = json.dumps(session.result)
         return state
 
+    seat.files = files  # type: ignore[attr-defined]
+    seat.runs = runs  # type: ignore[attr-defined]
     return seat
 
 
@@ -261,32 +292,29 @@ def _request(rollout_id: str = "rollout") -> SimpleNamespace:
 
 
 async def test_the_activation_runs_one_episode_and_answers_with_its_query(
-    activate, staged: dict[str, str]
-) -> None:  # noqa: ANN001
+    episode,  # noqa: ANN001
+) -> None:
     agent = _agent()
-    session = _FakeSession(
-        {"sql": "SELECT COUNT(*) FROM schools ", "reason": "submitted", "tool_calls": 5}
-    )
-    activate(agent, session)
-    body = NeMoGymResponseCreateParamsNonStreaming(
-        input="ignored: the agent writes its own prompts"
+    state = episode(
+        agent,
+        {
+            "sql": "SELECT COUNT(*) FROM schools ",
+            "reason": "submitted",
+            "tool_calls": 5,
+        },
     )
 
-    reply = await agent.responses(_request(), body)
-    again = await agent.responses(_request(), body)
+    reply = await agent.responses(_request(), _body())
+    again = await agent.responses(_request(), _body())
 
-    assert session.runs == 1
+    assert episode.runs == [
+        f"{agent_app.RUN_EPISODE} {state.session_dir}/task.json {state.session_dir}/result.json"
+    ]
     assert reply.output_text == "```sql\nSELECT COUNT(*) FROM schools\n```"
     assert again.output_text == reply.output_text
     assert reply.metadata["auto_ontology_end_reason"] == "submitted"
-    task_path = f"{session.session_dir}/task.json"
-    assert session.argv == [
-        agent_app.RUN_EPISODE,
-        task_path,
-        f"{session.session_dir}/result.json",
-    ]
-    task = json.loads(staged[task_path])
-    assert task == {
+    # The task the sandbox reads is the activation's, plus the policy and the catalog's port.
+    assert json.loads(episode.files[f"{state.session_dir}/task.json"]) == {
         **TASK,
         "model": "openai/policy",
         "model_base_url": MODEL_URL,
@@ -297,31 +325,51 @@ async def test_the_activation_runs_one_episode_and_answers_with_its_query(
     }
 
 
-async def test_a_different_second_activation_is_refused(activate) -> None:  # noqa: ANN001
+async def test_a_failed_episode_fails_the_activation(
+    episode,
+    sandbox: AsyncMock,  # noqa: ANN001
+) -> None:
     agent = _agent()
-    activate(agent, _FakeSession({"sql": "SELECT 1", "reason": "submitted"}))
-    await agent.responses(
-        _request(), NeMoGymResponseCreateParamsNonStreaming(input="first")
+    episode(agent, {})
+    sandbox.exec.side_effect = None
+    sandbox.exec.return_value = SandboxExecResult(
+        stdout="", stderr="Traceback", return_code=1
     )
 
-    with pytest.raises(HTTPException) as refused:
-        await agent.responses(
-            _request(), NeMoGymResponseCreateParamsNonStreaming(input="second")
-        )
-    assert refused.value.status_code == 409
+    with pytest.raises(RuntimeError, match="exit 1"):
+        await agent.responses(_request(), _body())
 
 
-async def test_an_activation_on_another_rollout_is_refused(activate) -> None:  # noqa: ANN001
+async def test_an_activation_without_the_task_is_refused_before_any_episode(
+    episode,  # noqa: ANN001
+) -> None:
     agent = _agent()
-    session = _FakeSession({"sql": "SELECT 1", "reason": "submitted"})
-    activate(agent, session)
+    episode(agent, {"sql": "SELECT 1", "reason": "submitted"})
 
     with pytest.raises(HTTPException) as refused:
-        await agent.responses(
-            _request("other"), NeMoGymResponseCreateParamsNonStreaming(input="x")
-        )
+        await agent.responses(_request(), _body(task=None))
+    assert refused.value.status_code == 422
+    assert episode.runs == []
+
+
+async def test_a_different_second_activation_is_refused(episode) -> None:  # noqa: ANN001
+    agent = _agent()
+    episode(agent, {"sql": "SELECT 1", "reason": "submitted"})
+    await agent.responses(_request(), _body())
+
+    with pytest.raises(HTTPException) as refused:
+        await agent.responses(_request(), _body(task={**TASK, "question": "Other?"}))
     assert refused.value.status_code == 409
-    assert session.runs == 0
+
+
+async def test_an_activation_on_another_rollout_is_refused(episode) -> None:  # noqa: ANN001
+    agent = _agent()
+    episode(agent, {"sql": "SELECT 1", "reason": "submitted"})
+
+    with pytest.raises(HTTPException) as refused:
+        await agent.responses(_request("other"), _body())
+    assert refused.value.status_code == 409
+    assert episode.runs == []
 
 
 async def test_close_cancels_a_running_episode(sandbox: AsyncMock) -> None:
@@ -334,6 +382,20 @@ async def test_close_cancels_a_running_episode(sandbox: AsyncMock) -> None:
 
     assert state.activation.cancelled()
     sandbox.stop.assert_awaited_once()
+
+
+async def test_a_close_that_cannot_stop_the_sandbox_keeps_the_provider_open(
+    sandbox: AsyncMock,
+) -> None:
+    agent = _agent()
+    state = await agent._seed_agent_session_state(_seed())
+    sandbox.stop.side_effect = RuntimeError("daemon down")
+
+    with pytest.raises(RuntimeError, match="daemon down"):
+        await agent._close_agent_session_state(state)
+
+    # The same close can be retried: its provider is still there.
+    sandbox.provider.aclose.assert_not_awaited()
 
 
 def test_an_episode_without_a_query_says_why() -> None:

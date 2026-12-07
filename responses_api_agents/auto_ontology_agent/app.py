@@ -4,9 +4,9 @@
 
 """The Auto Ontology Agent Server: Auto Ontology's ReAct text-to-SQL agent, one sandbox per episode.
 
-A Gym Environment Server seeds one agent session per task, with the question,
-its evidence and its database in the seed's agent context, and activates it
-once. At the seed this server starts a sandbox from the Auto Ontology image
+A Gym Environment Server seeds one agent session per task and activates it
+once, with the question, its evidence and its database in the activation's
+``metadata`` (``TASK_METADATA_KEY``, a JSON object). At the seed this server starts a sandbox from the Auto Ontology image
 (Auto Ontology, the source databases and the catalog; see
 ``docker/auto_ontology_agent``) and starts the catalog's Postgres in it. At
 the activation it runs one ReAct episode there
@@ -26,46 +26,42 @@ import asyncio
 import json
 import logging
 import random
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
 from time import time
-from typing import Any, Optional, cast
+from typing import Any, Optional
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import Body, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from nemo_gym.agents import (
+from nemo_gym.base_resources_server import BaseRunRequest
+from nemo_gym.base_responses_api_agent import (
     AgentCloseSessionResponse,
-    AgentSeedRejectedError,
     AgentSeedSessionRequest,
     AgentSessionState,
     BaseResponsesAPIAgentConfig,
-    Body,
-    SandboxCommand,
-    SandboxNetworkAccess,
-    SandboxSession,
     SimpleResponsesAPIAgent,
-    assert_model_url_reachable_from_sandbox,
-    restrict_sandbox_network,
 )
-from nemo_gym.config import ModelServerRef, get_global_config_dict
-from nemo_gym.core import (
+from nemo_gym.config_types import ModelServerRef
+from nemo_gym.global_config import get_global_config_dict
+from nemo_gym.openai_utils import (
     NeMoGymResponse,
     NeMoGymResponseCreateParamsNonStreaming,
     NeMoGymResponseOutputMessage,
     NeMoGymResponseOutputText,
 )
+from nemo_gym.rollout_observability import AgentObservationBundle, ObservationGap
 from nemo_gym.sandbox import (
     AsyncSandbox,
+    SandboxProvider,
     SandboxSpec,
     create_provider,
-    read_text,
     resolve_provider_config,
-    upload_text,
 )
-from nemo_gym.server_runtime import BaseRunRequest
-from nemo_gym.trajectory import AgentObservationBundle, ObservationGap
-from nemo_gym.utils import is_nemo_gym_fastapi_entrypoint
+from nemo_gym.server_utils import is_nemo_gym_fastapi_entrypoint
 
 LOG = logging.getLogger(__name__)
 
@@ -73,9 +69,16 @@ LOG = logging.getLogger(__name__)
 START_CATALOG = "/opt/auto-ontology-eval/start-catalog"
 RUN_EPISODE = "/opt/auto-ontology-eval/run-episode"
 
+# The activation's metadata key that holds the task, as a JSON object. Gym's
+# seed carries no task data, and an activation's metadata values must be strings.
+TASK_METADATA_KEY = "auto_ontology_task"
+
+# Providers whose sandboxes share the host's loopback, so a loopback model URL works.
+_LOCAL_PROVIDERS = {"docker"}
+
 
 class AutoOntologyTask(BaseModel):
-    """The task, from the seed's agent context."""
+    """The task, from the activation's metadata."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -97,7 +100,6 @@ class AutoOntologyAgentConfig(BaseResponsesAPIAgentConfig):
     # with it: at least the Auto Ontology image.
     sandbox_provider: str
     sandbox_config: dict[str, Any] = Field(default_factory=dict)
-    network_access: SandboxNetworkAccess = "inherit"
     # Environment variables for Auto Ontology in the sandbox, which it reads at
     # import: the key of its embedding and reranking endpoints
     # (DEFAULT_MODELS_API_KEY), and the ReAct agent's limits
@@ -116,19 +118,48 @@ class AutoOntologyAgentConfig(BaseResponsesAPIAgentConfig):
 
 @dataclass(kw_only=True)
 class AutoOntologySessionState(AgentSessionState):
-    """One task's session: its task, its sandbox and its one activation."""
+    """One task's session: its sandbox, its catalog and its one activation."""
 
-    task: AutoOntologyTask
-    session: SandboxSession[dict[str, Any]]
+    provider: SandboxProvider
+    sandbox: AsyncSandbox
+    session_dir: str
     catalog_port: int
     activation: Optional[asyncio.Task[NeMoGymResponse]] = None
     activation_request: Optional[NeMoGymResponseCreateParamsNonStreaming] = None
     episode: Optional[dict[str, Any]] = None
 
 
+def parse_task(body: NeMoGymResponseCreateParamsNonStreaming) -> AutoOntologyTask:
+    """The task in the activation's metadata, or a 422 that says what is wrong with it."""
+    raw = (body.metadata or {}).get(TASK_METADATA_KEY)
+    if raw is None:
+        raise HTTPException(
+            422, f"The activation has no {TASK_METADATA_KEY!r} metadata"
+        )
+    try:
+        return AutoOntologyTask.model_validate_json(raw)
+    except ValidationError as error:
+        raise HTTPException(
+            422, f"Invalid {TASK_METADATA_KEY!r} metadata: {error}"
+        ) from error
+
+
+def check_model_url_reachable(
+    model_base_url: str, provider_name: Optional[str]
+) -> None:
+    """Refuse a loopback model URL for a sandbox that does not share the host's loopback."""
+    host = (urlsplit(model_base_url).hostname or "").lower().rstrip(".")
+    loopback = host == "localhost" or host in {"127.0.0.1", "::1", "0.0.0.0", "::"}
+    if loopback and provider_name not in _LOCAL_PROVIDERS:
+        raise HTTPException(
+            422,
+            f"The model URL {model_base_url} is a loopback address, which a {provider_name!r} "
+            "sandbox cannot reach. Bind Gym to a reachable host (use_absolute_ip=true).",
+        )
+
+
 class AutoOntologyAgent(SimpleResponsesAPIAgent):
     config: AutoOntologyAgentConfig
-    agent_context_model = AutoOntologyTask
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
@@ -140,17 +171,17 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
         self, body: AgentSeedSessionRequest
     ) -> AutoOntologySessionState:
         if body.sandbox_access is not None:
-            raise AgentSeedRejectedError(
-                "Auto Ontology runs in its own sandbox, from the Auto Ontology image, not in a task sandbox"
+            raise HTTPException(
+                422,
+                "Auto Ontology runs in its own sandbox, from the Auto Ontology image, not in a task sandbox",
             )
         if required := [
             grant.name for grant in self.effective_tool_accesses(body) if grant.required
         ]:
-            raise AgentSeedRejectedError(
-                f"Auto Ontology uses its own tools and cannot use the grants {required}"
+            raise HTTPException(
+                422,
+                f"Auto Ontology uses its own tools and cannot use the grants {required}",
             )
-        # The base class refuses a context that does not satisfy AutoOntologyTask, a missing one included.
-        task = cast(AutoOntologyTask, self.parse_agent_context(body))
 
         provider_config = resolve_provider_config(
             self.config.sandbox_provider, get_global_config_dict()
@@ -158,14 +189,10 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
         model_base_url = self.resolve_model_base_url(
             self.config.model_server.name, body.episode_id.capture_key
         )
-        try:
-            assert_model_url_reachable_from_sandbox(
-                model_base_url, provider_name=next(iter(provider_config), None)
-            )
-        except ValueError as error:
-            raise AgentSeedRejectedError(str(error)) from error
+        check_model_url_reachable(model_base_url, next(iter(provider_config), None))
 
         provider = create_provider(provider_config)
+        sandbox = AsyncSandbox(provider, owns_provider=False)
         try:
             sandbox_config = dict(self.config.sandbox_config)
             sandbox_config.setdefault(
@@ -174,35 +201,31 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
                 + self.config.episode_timeout_seconds
                 + 2 * self.config.close_timeout_seconds,
             )
-            spec = restrict_sandbox_network(
-                SandboxSpec(**sandbox_config),
-                network_access=self.config.network_access,
-                provider=provider,
-                model_base_url=model_base_url,
-                tool_urls=[],
-                required_tool_urls=[],
+            await sandbox.start(SandboxSpec(**sandbox_config))
+            session_dir = f"/tmp/auto-ontology-sessions/{uuid4().hex}"
+            made = await sandbox.exec(
+                f"mkdir -p {session_dir}", timeout_s=self.config.setup_timeout_seconds
             )
-            sandbox = AsyncSandbox(provider)
-            await sandbox.start(spec)
-        except BaseException:
-            await provider.aclose()
-            raise
-
-        session = SandboxSession[dict[str, Any]](
-            sandbox=sandbox,
-            workdir=None,
-            session_dir=f"/tmp/auto-ontology-sessions/{uuid4().hex}",
-            owns_sandbox=True,
-            harness="Auto Ontology",
-        )
-        try:
+            if made.error_type is not None or made.return_code != 0:
+                raise RuntimeError(
+                    f"Could not make {session_dir}: {made.stderr or made.stdout}"
+                )
             catalog_port = await self._start_catalog(sandbox)
         except BaseException:
-            await session.close(timeout=self.config.close_timeout_seconds)
+            await self._release(sandbox, provider)
             raise
         return AutoOntologySessionState(
-            request=body, task=task, session=session, catalog_port=catalog_port
+            request=body,
+            provider=provider,
+            sandbox=sandbox,
+            session_dir=session_dir,
+            catalog_port=catalog_port,
         )
+
+    async def _release(self, sandbox: AsyncSandbox, provider: SandboxProvider) -> None:
+        """Stop the sandbox, then close its provider; the provider stays open if the stop fails."""
+        await asyncio.wait_for(sandbox.stop(), self.config.close_timeout_seconds)
+        await provider.aclose()
 
     async def _start_catalog(self, sandbox: AsyncSandbox) -> int:
         """Start the sandbox's catalog on a free loopback port, and return the port."""
@@ -230,7 +253,8 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
             raise TypeError("Expected Auto Ontology session state")
         if state.activation is not None and not state.activation.done():
             state.activation.cancel()
-        await state.session.close(timeout=self.config.close_timeout_seconds)
+        # Raises when the sandbox cannot be stopped, which keeps the state for another close.
+        await self._release(state.sandbox, state.provider)
         gaps = [
             # The episode's model calls are captured per rollout by the Model
             # Server; this server does not see them, so it reports no usage.
@@ -246,7 +270,6 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
             agent_observations=AgentObservationBundle(
                 source="auto_ontology", gaps=gaps
             ),
-            cleanup_confirmed=state.session.cleanup_confirmed,
         )
 
     # ----- the episode ----- #
@@ -254,13 +277,13 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
     async def _run_episode(
         self,
         state: AutoOntologySessionState,
+        task: AutoOntologyTask,
         body: NeMoGymResponseCreateParamsNonStreaming,
     ) -> NeMoGymResponse:
-        session = state.session
-        task_path = f"{session.session_dir}/task.json"
-        result_path = f"{session.session_dir}/result.json"
+        task_path = f"{state.session_dir}/task.json"
+        result_path = f"{state.session_dir}/result.json"
         payload = {
-            **state.task.model_dump(),
+            **task.model_dump(),
             "model": self.config.model,
             # The sandbox calls the Model Server itself, on the rollout's route.
             "model_base_url": self.resolve_model_base_url(
@@ -273,29 +296,29 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
             },
         }
 
-        async def stage() -> SandboxCommand:
-            await upload_text(session.sandbox, path=task_path, text=json.dumps(payload))
-            return SandboxCommand(argv=[RUN_EPISODE, task_path, result_path])
-
-        async def collect() -> dict[str, Any]:
-            return json.loads(await read_text(session.sandbox, path=result_path))
-
         async with self._episodes:
-            try:
-                state.episode = await session.execute(
-                    stage_activation=stage,
-                    collect=collect,
-                    timeout=self.config.episode_timeout_seconds,
-                    close_timeout=self.config.close_timeout_seconds,
+            with tempfile.TemporaryDirectory(prefix="auto-ontology-agent-") as tmp:
+                local_task = Path(tmp) / "task.json"
+                local_task.write_text(json.dumps(payload), encoding="utf-8")
+                await state.sandbox.upload(local_task, task_path)
+                ran = await state.sandbox.exec(
+                    f"{RUN_EPISODE} {task_path} {result_path}",
+                    timeout_s=self.config.episode_timeout_seconds,
                 )
-            except Exception:
-                log = await session.read_output_log()
-                LOG.error(
-                    "Auto Ontology episode failed for %s:\n%s",
-                    state.request.task_id.task_id,
-                    log[-4000:],
-                )
-                raise
+                if ran.error_type is not None or ran.return_code != 0:
+                    log = f"{ran.stdout or ''}\n{ran.stderr or ''}"
+                    LOG.error(
+                        "Auto Ontology episode failed for %s (%s):\n%s",
+                        state.request.task_id.task_id,
+                        ran.error_type or f"exit {ran.return_code}",
+                        log[-4000:],
+                    )
+                    raise RuntimeError(
+                        f"The Auto Ontology episode failed: {ran.error_type or f'exit {ran.return_code}'}"
+                    )
+                local_result = Path(tmp) / "result.json"
+                await state.sandbox.download(result_path, local_result)
+                state.episode = json.loads(local_result.read_text(encoding="utf-8"))
         return NeMoGymResponse(
             id=f"resp_{uuid4().hex}",
             created_at=int(time()),
@@ -335,8 +358,9 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
             )
         if state.activation is None:
             # No await before the activation is installed: a retry joins it.
+            task = parse_task(body)
             state.activation_request = body.model_copy(deep=True)
-            state.activation = asyncio.create_task(self._run_episode(state, body))
+            state.activation = asyncio.create_task(self._run_episode(state, task, body))
         elif body != state.activation_request:
             raise HTTPException(
                 409,
