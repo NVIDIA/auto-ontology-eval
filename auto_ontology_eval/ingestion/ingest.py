@@ -95,7 +95,9 @@ def _ingest_catalog_with_metadata(
             # chunks already written. ``reset=False`` keeps what is there, which
             # is only safe when the schema and the row text are both unchanged
             # -- otherwise a dropped column keeps answering searches.
-            data_vdb = get_data_vdb(database_name=database_name, reset=reset)
+            data_vdb = get_data_vdb()
+            if reset:
+                data_vdb.delete_by_database(database_name)
         rows_written += data_vdb.run(records)
 
     logger.info(
@@ -130,7 +132,7 @@ def run_ingest(
         # Custom analyses live in the semantic-layer collection, so they go
         # through a dedicated semantic VDB rather than the tabular one the
         # ingest wrote to.
-        vdb = get_semantic_vdb(database_name=database_name)
+        vdb = get_semantic_vdb()
         add_custom_analyses(
             database_name,
             connector.dialect,
