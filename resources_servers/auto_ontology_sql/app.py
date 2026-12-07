@@ -276,7 +276,7 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
         if spec is None:
             raise KeyError(f"unknown dataset {dataset!r}")
         timeout_s = timeout_for(dataset, self.config.sql_execution_timeout_s)
-        tiger = spec.prompt_profile == "tiger"
+        tiger = dataset.startswith("tiger_")
 
         if spec.dialect == "mysql":
             dsns = dsns_by_db(os.environ.get("CONNECTION_STRINGS", ""), ("mysql",))
