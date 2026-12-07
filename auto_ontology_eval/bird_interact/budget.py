@@ -34,8 +34,10 @@ PHASE2_RESERVE = 6.0
 # The reference agent's MAX_MODEL_TURNS: a hard stop independent of budget.
 MAX_AGENT_STEPS = 60
 
-# Phase 1 queries and asks stop once this many coins are left. The coins stay
-# in the same wallet: a submission can spend them, and phase 2 has no floor.
+# Phase 1 queries and asks stop once this many coins are left. Queries stop
+# only until a phase-1 submission fails: the retry may spend them, since phase 2
+# needs phase 1 to pass. The coins stay in the same wallet: a submission can
+# spend them, and phase 2 has no floor.
 PHASE1_QUERY_FLOOR = 4.0
 
 
@@ -141,14 +143,16 @@ class MeteredConnector:
             f"{TOOL_COSTS['submit_sql']:g}, plus 1 for each query run to check "
             "the SQL, and a wrong submission is charged in full."
         )
-        if self._phase() == 1:
-            return (
-                f"BUDGET: {left:g} coins left. {prices} If this answer is "
-                "accepted, a follow-up question comes next and is paid from "
-                f"what is left, so submit with at least {PHASE2_RESERVE:g} "
-                "coins unspent when you can."
-            )
-        return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
+        if self._phase() != 1:
+            return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
+        if not self.reserve:
+            return f"BUDGET: {left:g} coins left. {prices}"
+        return (
+            f"BUDGET: {left:g} coins left. {prices} If this answer is "
+            "accepted, a follow-up question comes next and is paid from "
+            f"what is left, so submit with at least {PHASE2_RESERVE:g} "
+            "coins unspent when you can."
+        )
 
     def can_run_queries(self) -> bool:
         """Whether the next query would be charged rather than refused."""

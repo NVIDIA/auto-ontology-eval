@@ -447,6 +447,14 @@ def test_one_submit_per_turn():
     assert resp.json()["state"]["_submitted_this_phase"] is True
 
 
+def test_semantic_probe_options_are_passed_only_when_enabled(monkeypatch):
+    monkeypatch.delenv("SEMANTIC_PROBE", raising=False)
+    assert server_mod._semantic_probe_options() == {}
+
+    monkeypatch.setenv("SEMANTIC_PROBE", "1")
+    assert server_mod._semantic_probe_options() == {"semantic_probe": True}
+
+
 def test_exec_err_flg_preserved():
     """_last_submit_raw contains the [exec_err_flg] prefix when submit returns an error message."""
     mock_sess = MagicMock()
@@ -1089,6 +1097,52 @@ def test_phase1_holds_four_coins_and_phase2_can_spend_them():
     # last coin on its query, then the submit ends the wallet.
     assert [s["budget_after"] for s in submits] == [1.0, -1.0]
     assert state["phase1_completed"] and state["phase2_completed"]
+
+
+def test_phase1_debug_after_a_failed_submit_can_query_the_held_coins():
+    """A failed phase-1 submit lifts the floor, so the retry can check its SQL."""
+    mock_sess = MagicMock(clarify_history=[])
+    captured = {}
+
+    def create_session(**kwargs):
+        captured.update(kwargs)
+        return mock_sess
+
+    def step(*_args, **kwargs):
+        conn = captured["connectors"][0]
+        if kwargs.get("turn_type") == server_mod.TurnType.DEBUG:
+            conn.execute("SELECT debug")
+            return SubmitSQLAction("SELECT 2")
+        conn.execute("SELECT first")
+        return SubmitSQLAction("SELECT 1")
+
+    wrong = {"passed": False, "reward": 0.0, "message": "Your SQL is not correct."}
+    passed = {
+        "passed": True,
+        "reward": 0.7,
+        "phase_completed": 1,
+        "has_follow_up": True,
+        "follow_up_query": "Now by planet?",
+        "message": "Phase 1 correct!",
+    }
+    ctx = list(_ainteract_ctx(mock_sess, step, [wrong, passed]))
+    ctx[3] = patch.object(
+        server_mod, "auto_ontology_create_session", side_effect=create_session
+    )
+
+    # 11 - 3 for setup leaves 8. The first query and submit leave the floor of 4.
+    # The debug query would have been refused there; now it spends one of them.
+    state = _run_ainteract(ctx, budget=11.0, task_id="a-debug-lifts-floor")
+
+    queries = [t for t in state["tool_trajectory"] if t["tool"] == "execute_sql"]
+    submits = [t for t in state["tool_trajectory"] if t["tool"] == "submit_sql"]
+    assert [(q["phase"], q["charged"], q["budget_after"]) for q in queries] == [
+        (1, True, 7.0),
+        (1, True, 3.0),
+    ]
+    assert [s["budget_after"] for s in submits] == [4.0, -1.0]
+    assert state["phase1_completed"] is True
+    assert state["stop_reason"] == "budget_exhausted"
 
 
 def test_phase1_ask_stops_when_four_coins_remain():

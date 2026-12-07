@@ -144,7 +144,12 @@ def stage_ingest(benchmark_name: str, *, reset: bool = True) -> None:
         run_ingest(connection_string, benchmark_name, reset=reset)
 
 
-def stage_semantic(benchmark_name: str) -> None:
+#: Benchmarks that charge for every source query: their compile stores the
+#: sample-value flags off rather than sample or probe source values.
+NO_SAMPLE_VALUE_BENCHMARKS = frozenset({"bird_interact", "bird_interact_full"})
+
+
+def stage_semantic(benchmark_name: str, *, probe_sample_values: bool = True) -> None:
     """Compile semantic layers and apply this benchmark's saved descriptions.
 
     Compilation is keyed by the *connector's* database name, which is what the
@@ -168,9 +173,11 @@ def stage_semantic(benchmark_name: str) -> None:
                 len(connection_strings),
                 database_name,
             )
-            run_semantic(database_name, benchmark_name)
+            run_semantic(
+                database_name, benchmark_name, probe_sample_values=probe_sample_values
+            )
     else:
-        run_semantic(benchmark_name)
+        run_semantic(benchmark_name, probe_sample_values=probe_sample_values)
 
 
 # Hydra path to the ontology server's config block. The leading "+" is required:
@@ -869,7 +876,10 @@ def main(argv: list[str] | None = None) -> None:
         stage_ingest(database_name, reset=not args.no_reset)
 
     if not args.skip_semantic:
-        stage_semantic(database_name)
+        stage_semantic(
+            database_name,
+            probe_sample_values=database_name not in NO_SAMPLE_VALUE_BENCHMARKS,
+        )
 
     if not args.skip_eval:
         stage_benchmark(

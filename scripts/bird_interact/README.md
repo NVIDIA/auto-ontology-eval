@@ -160,7 +160,8 @@ stamps onto the catalog as column descriptions, so they reach Auto
 Ontology's semantic layer and embeddings. JSONB columns keep their per-field
 meanings as `field.path: meaning` lines. Run
 `main.py --database-name bird_interact --skip-eval` (or `bird_interact_full`)
-after seeding to ingest them.
+after seeding to ingest them. For these two the compile stores the sample-value
+flags off, so it never samples or probes source values.
 
 In a-Interact the reference agent pays for these (`get_all_column_meanings`,
 1 coin); building them into the ontology gives them to Auto Ontology free on
