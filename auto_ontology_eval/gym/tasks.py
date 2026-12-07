@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
+import yaml
+
 from auto_ontology_eval.paths import DATASETS_DIR
 from auto_ontology_eval.gym.ddl import (
     column_description_block,
@@ -94,10 +96,14 @@ class DatasetSpec:
     # directories: seed_bird.py writes evaluation.json to datasets/bird/ but the
     # databases to datasets/bird/dev/.
     db_root: str
+    # Most datasets use datasets/<name>/evaluation.json. Private TIGER keeps
+    # three dialects below one ignored root.
+    evaluation_path: str | None = None
+    prompt_profile: str | None = None
 
     @property
     def evaluation_json(self) -> Path:
-        return DATASETS_DIR / self.name / "evaluation.json"
+        return DATASETS_DIR / (self.evaluation_path or f"{self.name}/evaluation.json")
 
     def sqlite_path(self, db_id: str) -> Path:
         return DATASETS_DIR / self.db_root / db_id / f"{db_id}.sqlite"
@@ -121,6 +127,27 @@ DATASETS: dict[str, DatasetSpec] = {
     # BEAVER. Gold SQL is MySQL dialect and each db_id is its own physical
     # database. Seeded by scripts/seed/seed_beaverbench.py; not committed.
     "beaverbench": DatasetSpec("beaverbench", "mysql", "beaverbench"),
+    "tiger_sqlite": DatasetSpec(
+        "tiger_sqlite",
+        "sqlite",
+        "tiger/sqlite/databases",
+        "tiger/sqlite/evaluation.json",
+        "tiger",
+    ),
+    "tiger_postgres": DatasetSpec(
+        "tiger_postgres",
+        "postgres",
+        "tiger/postgres/dumps",
+        "tiger/postgres/evaluation.json",
+        "tiger",
+    ),
+    "tiger_mysql": DatasetSpec(
+        "tiger_mysql",
+        "mysql",
+        "tiger/mysql/dumps",
+        "tiger/mysql/evaluation.json",
+        "tiger",
+    ),
 }
 
 # Datasets whose evidence can be left out of the tasks. BEAVER's seed fills each
@@ -153,6 +180,35 @@ def _schema_for(spec: DatasetSpec, root: Path, db_id: str, descriptions: bool) -
         return dump
     block = column_description_block(root / spec.description_dir(db_id))
     return f"{dump}\n\n{block}" if block else dump
+
+
+def _tiger_prompts(
+    spec: DatasetSpec,
+    root: Path,
+    *,
+    question: str,
+    documentation: str,
+    sql_context: str,
+    system_override: str = "",
+) -> tuple[str, str]:
+    """Load the private system prompt and tracked dialect template."""
+    private_prompt = root / DATASETS_DIR / "tiger" / spec.dialect / "prompt.yaml"
+    if not private_prompt.is_file():
+        raise FileNotFoundError(
+            f"no private TIGER prompt at {private_prompt}; run seed_tiger.py"
+        )
+    system = system_override or str(
+        yaml.safe_load(private_prompt.read_text())["system"]
+    )
+    template_path = (
+        root / "auto_ontology_eval" / "tiger" / "prompts" / f"{spec.dialect}.yaml"
+    )
+    template = str(yaml.safe_load(template_path.read_text())["user"])
+    return system, template.format(
+        sql_context=sql_context,
+        documentation=documentation,
+        question=question,
+    )
 
 
 def _user_prompt(question: str, evidence: str, dialect: str, schema: str | None) -> str:
@@ -204,13 +260,30 @@ def build_records(
     for index, q in enumerate(questions):
         db_id = q["db_id"]
         schema: str | None = None
-        if arm == "schema_only":
+        if arm == "schema_only" and spec.prompt_profile != "tiger":
             if db_id not in schema_cache:
                 schema_cache[db_id] = _schema_for(spec, root, db_id, descriptions)
             schema = schema_cache[db_id]
 
         question = q["question"]
         evidence_text = (q.get("evidence") or "").strip() if evidence else ""
+        documentation = str(q.get("documentation") or evidence_text).strip()
+        if spec.prompt_profile == "tiger":
+            # The prepared context is the delivery's engine-specific schema.
+            # Treatment deliberately receives an empty inline schema and gets
+            # grounding from Auto Ontology instead.
+            schema = str(q.get("sql_context") or "") if arm == "schema_only" else None
+            system_prompt, user_prompt = _tiger_prompts(
+                spec,
+                root,
+                question=question,
+                documentation=documentation,
+                sql_context=schema or "",
+                system_override=str(q.get("system_prompt") or ""),
+            )
+        else:
+            system_prompt = SYSTEM_PROMPT
+            user_prompt = _user_prompt(question, evidence_text, spec.dialect, schema)
         # question_id is an int on BIRD/WWI but a string like "FDA0002" on
         # FDABench, so the joinable key is always rendered as text.
         #
@@ -228,12 +301,10 @@ def build_records(
         record: dict[str, Any] = {
             "responses_create_params": {
                 "input": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {
                         "role": "user",
-                        "content": _user_prompt(
-                            question, evidence_text, spec.dialect, schema
-                        ),
+                        "content": user_prompt,
                     },
                 ]
             },
@@ -248,6 +319,12 @@ def build_records(
             "evidence": evidence_text,
             "answer_raw": q.get("answer_raw") or "",
             "id": raw_id,
+            "documentation": documentation,
+            "ordered": bool(q.get("ordered", False)),
+            "uuid": q.get("uuid"),
+            # The policy-facing task and Auto Ontology's internal agent both
+            # receive the delivery's private TIGER system instructions.
+            "custom_prompts": system_prompt if spec.prompt_profile == "tiger" else "",
         }
         if arm == REACT_ARM:
             # The ReAct agent writes its own prompts from the task, which the

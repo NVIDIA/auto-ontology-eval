@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import logging
 import os
-from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -48,6 +47,7 @@ from auto_ontology_eval.gym.exec_match import (
     PostgresExecutor,
     SqliteExecutor,
     execute_and_compare,
+    dsns_by_db,
     extract_sql,
     has_sql_codeblock,
     timeout_for,
@@ -61,23 +61,6 @@ _GOLD_FAILURE = {
     "gold_sql_timeout": FailureCode.GOLD_EXECUTION_TIMEOUT,
     "gold_sql_error": FailureCode.GOLD_EXECUTION_ERROR,
 }
-
-
-def mysql_dsns_by_db(connection_strings: str) -> Dict[str, str]:
-    """Map ``db_id`` -> MySQL DSN from a CONNECTION_STRINGS value.
-
-    BEAVER runs one physical database per ``db_id``, so the DSNs are keyed by the
-    database name in each URI rather than collapsed to a single connection.
-    """
-    out: Dict[str, str] = {}
-    for raw in connection_strings.split(","):
-        dsn = raw.strip()
-        if not dsn.startswith("mysql://"):
-            continue
-        database = urlparse(dsn).path.lstrip("/")
-        if database:
-            out[database] = dsn
-    return out
 
 
 # Failures that mean the benchmark, not the model, is at fault.
@@ -155,23 +138,31 @@ class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
         if spec is None:
             raise KeyError(f"unknown dataset {dataset!r}")
         timeout_s = timeout_for(dataset, self.config.sql_execution_timeout_s)
+        tiger = spec.prompt_profile == "tiger"
 
         if spec.dialect == "mysql":
-            dsns = mysql_dsns_by_db(os.environ.get("CONNECTION_STRINGS", ""))
+            dsns = dsns_by_db(os.environ.get("CONNECTION_STRINGS", ""), ("mysql",))
             if not dsns:
                 raise RuntimeError(
                     f"no mysql:// entry in CONNECTION_STRINGS for dataset {dataset!r}; "
                     "seed it with scripts/seed/seed_beaverbench.py --import-mysql"
                 )
-            executor: Any = MySqlExecutor(dsns, timeout_s=timeout_s)
+            executor: Any = MySqlExecutor(dsns, timeout_s=timeout_s, read_only=tiger)
         elif spec.dialect == "postgres":
-            dsn = self.config.postgres_dsn or os.environ.get("CONNECTION_STRINGS", "")
-            dsn = dsn.split(",")[0].strip()
+            configured = self.config.postgres_dsn or os.environ.get(
+                "CONNECTION_STRINGS", ""
+            )
+            dsn: str | Dict[str, str]
+            if tiger:
+                dsn = dsns_by_db(configured, ("postgres", "postgresql"))
+            else:
+                dsn = configured.split(",")[0].strip()
             if not dsn:
                 raise RuntimeError(f"no Postgres DSN available for dataset {dataset!r}")
             executor = PostgresExecutor(
                 dsn,
                 timeout_s=timeout_s,
+                read_only=tiger,
             )
         else:
             executor = SqliteExecutor(

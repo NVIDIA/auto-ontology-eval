@@ -20,6 +20,7 @@ def build_request(
     question: str,
     evidence: str,
     connector: Any,
+    custom_prompts: str = "",
     sql_examples: Optional[List[Dict[str, str]]] = None,
     value_anchors: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
@@ -33,7 +34,7 @@ def build_request(
         "calculation_only": True,
         "connectors": [connector],
         "path_state": {},
-        "custom_prompts": "",
+        "custom_prompts": custom_prompts,
         "acronyms": [],
         # Appends "Return exactly the requested output fields and NO others"
         # to Auto Ontology's projection rules. Not cosmetic: extra columns break the

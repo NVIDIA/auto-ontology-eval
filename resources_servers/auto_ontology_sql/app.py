@@ -36,7 +36,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -85,6 +84,7 @@ from auto_ontology_eval.gym.exec_match import (  # noqa: E402
     PostgresExecutor,
     SqliteExecutor,
     execute_and_compare,
+    dsns_by_db,
     timeout_for,
 )
 from auto_ontology_eval.gym.connectors import connector_for  # noqa: E402
@@ -106,23 +106,6 @@ for _logger_name in (__name__, "auto_ontology_eval"):
     _own_logger.addHandler(_log_handler)
     _own_logger.setLevel(logging.INFO)
     _own_logger.propagate = False
-
-
-def mysql_dsns_by_db(connection_strings: str) -> Dict[str, str]:
-    """Map ``db_id`` -> MySQL DSN from a CONNECTION_STRINGS value.
-
-    BEAVER runs one physical database per ``db_id``, so the DSNs are keyed by the
-    database name in each URI rather than collapsed to a single connection.
-    """
-    out: Dict[str, str] = {}
-    for raw in connection_strings.split(","):
-        dsn = raw.strip()
-        if not dsn.startswith("mysql://"):
-            continue
-        database = urlparse(dsn).path.lstrip("/")
-        if database:
-            out[database] = dsn
-    return out
 
 
 # Failures that mean the benchmark, not the model, is at fault.
@@ -167,6 +150,7 @@ class AutoOntologySqlVerifyRequest(BaseVerifyRequest):
     difficulty: Optional[str] = None
     task_id: Optional[str] = None
     evidence: str = ""
+    custom_prompts: str = ""
     # The dataset's own question_id, which is what the extra-prompt CSVs are
     # keyed by. Int on BIRD/WWI but a string like "FDA0002" on FDABench, so it
     # is accepted as either and stringified at lookup.
@@ -292,24 +276,28 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
         if spec is None:
             raise KeyError(f"unknown dataset {dataset!r}")
         timeout_s = timeout_for(dataset, self.config.sql_execution_timeout_s)
+        tiger = spec.prompt_profile == "tiger"
 
         if spec.dialect == "mysql":
-            dsns = mysql_dsns_by_db(os.environ.get("CONNECTION_STRINGS", ""))
+            dsns = dsns_by_db(os.environ.get("CONNECTION_STRINGS", ""), ("mysql",))
             if not dsns:
                 raise RuntimeError(
                     f"no mysql:// entry in CONNECTION_STRINGS for dataset {dataset!r}; "
                     "seed it with scripts/seed/seed_beaverbench.py --import-mysql"
                 )
-            executor: Any = MySqlExecutor(dsns, timeout_s=timeout_s)
+            executor: Any = MySqlExecutor(dsns, timeout_s=timeout_s, read_only=tiger)
         elif spec.dialect == "postgres":
-            dsn = (
-                (self.config.postgres_dsn or os.environ.get("CONNECTION_STRINGS", ""))
-                .split(",")[0]
-                .strip()
+            configured = self.config.postgres_dsn or os.environ.get(
+                "CONNECTION_STRINGS", ""
             )
+            dsn: str | Dict[str, str]
+            if tiger:
+                dsn = dsns_by_db(configured, ("postgres", "postgresql"))
+            else:
+                dsn = configured.split(",")[0].strip()
             if not dsn:
                 raise RuntimeError(f"no Postgres DSN available for dataset {dataset!r}")
-            executor = PostgresExecutor(dsn, timeout_s=timeout_s)
+            executor = PostgresExecutor(dsn, timeout_s=timeout_s, read_only=tiger)
         else:
             executor = SqliteExecutor(
                 self._root / self.config.datasets_dir / spec.db_root,
@@ -320,7 +308,12 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
         return executor
 
     def _run_agent(
-        self, question: str, evidence: str, db_id: str, question_id: str
+        self,
+        question: str,
+        evidence: str,
+        db_id: str,
+        question_id: str,
+        custom_prompts: str = "",
     ) -> Dict[str, Any]:
         """Drive Auto Ontology's graph to completion. Blocking; call on a worker thread."""
         connector = connector_for(self._connectors, db_id)
@@ -335,6 +328,7 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
             question=question,
             evidence=evidence,
             connector=connector,
+            custom_prompts=custom_prompts,
             sql_examples=examples,
             value_anchors=anchors,
         )
@@ -408,6 +402,7 @@ class AutoOntologySqlResourcesServer(SimpleResourcesServer):
                     body.evidence,
                     body.db_id,
                     "" if body.id is None else str(body.id),
+                    body.custom_prompts,
                 )
         except Exception as exc:
             logger.exception(
