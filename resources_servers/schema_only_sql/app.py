@@ -28,16 +28,16 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import ConfigDict, Field
 
-from nemo_gym.base_resources_server import (
+from nemo_gym.metrics.reward_profile import (
+    compute_pass_majority_metrics,
+    compute_subset_metrics,
+    highest_k_metrics,
+)
+from nemo_gym.server_runtime.base_resources_server import (
     BaseResourcesServerConfig,
     BaseVerifyRequest,
     BaseVerifyResponse,
     SimpleResourcesServer,
-)
-from nemo_gym.reward_profile import (
-    compute_pass_majority_metrics,
-    compute_subset_metrics,
-    highest_k_metrics,
 )
 
 from auto_ontology_eval.gym.exec_match import (
@@ -87,6 +87,9 @@ class SchemaOnlySqlVerifyRequest(BaseVerifyRequest):
     dialect: str = "sqlite"
     difficulty: Optional[str] = None
     task_id: Optional[str] = None
+    # Execution options set by the task builder; see ``_executor``.
+    read_only: bool = False
+    database_per_task: bool = False
 
 
 class SchemaOnlySqlVerifyResponse(BaseVerifyResponse):
@@ -110,7 +113,8 @@ class SchemaOnlySqlVerifyResponse(BaseVerifyResponse):
     extracted_sql: Optional[str] = None
     had_codeblock: bool = False
     execution_match: bool = False
-    failure_reason: Optional[FailureCode] = None
+    # A FailureCode value, typed as BaseVerifyResponse types it.
+    failure_reason: Optional[str] = None
     # "empty_gold" / "nonempty_gold", or None when gold never ran. Grouped on in
     # compute_metrics for BEAVER's second headline number, accuracy over
     # nonempty_gold tasks only.
@@ -118,18 +122,31 @@ class SchemaOnlySqlVerifyResponse(BaseVerifyResponse):
 
 
 class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
-    config: SchemaOnlySqlResourcesServerConfig
+    # Gym builds the server's config from this annotation, so it must name the
+    # subclass even though that narrows the base field.
+    config: SchemaOnlySqlResourcesServerConfig  # pyright: ignore[reportIncompatibleVariableOverride]
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
         self._root = Path(__file__).resolve().parent.parent.parent
         self._executors: Dict[str, Any] = {}
 
-    def _executor(self, dataset: str) -> Any:
+    def _executor(
+        self,
+        dataset: str,
+        *,
+        read_only: bool = False,
+        database_per_task: bool = False,
+    ) -> Any:
         """Executor for a dataset, built once and reused.
 
         Built lazily rather than up front so a run over the SQLite datasets does
         not require a reachable Postgres instance.
+
+        ``read_only`` runs Postgres and MySQL queries in a read-only transaction.
+        ``database_per_task`` routes each Postgres ``db_id`` to its own DSN in
+        ``CONNECTION_STRINGS`` instead of the first one. The executor is cached
+        per dataset, so every task of a dataset must pass the same options.
         """
         if dataset in self._executors:
             return self._executors[dataset]
@@ -138,7 +155,6 @@ class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
         if spec is None:
             raise KeyError(f"unknown dataset {dataset!r}")
         timeout_s = timeout_for(dataset, self.config.sql_execution_timeout_s)
-        tiger = dataset.startswith("tiger_")
 
         if spec.dialect == "mysql":
             dsns = dsns_by_db(os.environ.get("CONNECTION_STRINGS", ""), ("mysql",))
@@ -147,13 +163,15 @@ class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
                     f"no mysql:// entry in CONNECTION_STRINGS for dataset {dataset!r}; "
                     "seed it with scripts/seed/seed_beaverbench.py --import-mysql"
                 )
-            executor: Any = MySqlExecutor(dsns, timeout_s=timeout_s, read_only=tiger)
+            executor: Any = MySqlExecutor(
+                dsns, timeout_s=timeout_s, read_only=read_only
+            )
         elif spec.dialect == "postgres":
             configured = self.config.postgres_dsn or os.environ.get(
                 "CONNECTION_STRINGS", ""
             )
             dsn: str | Dict[str, str]
-            if tiger:
+            if database_per_task:
                 dsn = dsns_by_db(configured, ("postgres", "postgresql"))
             else:
                 dsn = configured.split(",")[0].strip()
@@ -162,7 +180,7 @@ class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
             executor = PostgresExecutor(
                 dsn,
                 timeout_s=timeout_s,
-                read_only=tiger,
+                read_only=read_only,
             )
         else:
             executor = SqliteExecutor(
@@ -174,7 +192,9 @@ class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
         self._executors[dataset] = executor
         return executor
 
-    async def verify(
+    # FastAPI validates /verify bodies against this annotation, so it must name
+    # the subclass even though that narrows the base signature.
+    async def verify(  # pyright: ignore[reportIncompatibleMethodOverride]
         self, body: SchemaOnlySqlVerifyRequest
     ) -> SchemaOnlySqlVerifyResponse:
         generated = body.response.output_text or ""
@@ -228,7 +248,11 @@ class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
             # scores a missing prediction as an empty result, this can match.
             # It stays NO_MODEL_OUTPUT either way, so the health gate sees it.
             match, err, gold_result = await execute_and_compare(
-                self._executor(body.dataset),
+                self._executor(
+                    body.dataset,
+                    read_only=body.read_only,
+                    database_per_task=body.database_per_task,
+                ),
                 body.db_id,
                 body.gt_sql,
                 None,
@@ -248,7 +272,11 @@ class SchemaOnlySqlResourcesServer(SimpleResourcesServer):
 
         try:
             match, err, gold_result = await execute_and_compare(
-                self._executor(body.dataset),
+                self._executor(
+                    body.dataset,
+                    read_only=body.read_only,
+                    database_per_task=body.database_per_task,
+                ),
                 body.db_id,
                 body.gt_sql,
                 extracted,
