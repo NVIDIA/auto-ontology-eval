@@ -89,6 +89,15 @@ Model Server at Gym's own address, which a host firewall often closes to
 Docker's bridge. Since the sandboxes share loopback, the agent starts each
 sandbox's catalog on its own random port.
 
+**On Docker Desktop** (macOS, Windows) `network: host` is the VM's host network,
+so a sandbox cannot reach Gym at `127.0.0.1`. Put the sandbox on a bridge
+network and name the host it calls Gym at:
+
+```bash
+  ++auto_ontology_sandbox.docker.create.network=bridge \
+  ++auto_ontology_agent.responses_api_agents.auto_ontology_agent.sandbox_model_host=host.docker.internal
+```
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -97,6 +106,7 @@ sandbox's catalog on its own random port.
 | `model` | `openai/policy` | The name Auto Ontology sends. The `openai/` prefix selects its OpenAI-compatible client. The Model Server uses its own model name. |
 | `sandbox_provider`, `sandbox_config` | `auto_ontology_sandbox`, the image | The sandbox of each episode |
 | `environment` | `DEFAULT_MODELS_API_KEY` | Auto Ontology's settings in the sandbox, such as `TEXT_TO_SQL_REACT_MAX_TOOL_CALLS`. These settings cannot change the model. |
+| `sandbox_model_host` | unset | The host a sandbox calls the Model Server at when Gym's address is loopback, such as `host.docker.internal` on Docker Desktop |
 | `setup_timeout_seconds`, `episode_timeout_seconds`, `close_timeout_seconds` | 300, 1800, 60 | The time limits for the catalog start, the episode and the close |
 | `max_concurrent_episodes` | 8 | The number of episodes that run at the same time in this server. Each episode has its own sandbox and Postgres. |
 

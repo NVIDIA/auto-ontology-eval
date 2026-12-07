@@ -143,6 +143,29 @@ async def test_a_loopback_model_url_is_refused_for_a_remote_sandbox(
     sandbox.start.assert_not_awaited()
 
 
+def test_a_loopback_model_url_is_rewritten_for_the_sandbox_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        AutoOntologyAgent,
+        "resolve_model_base_url",
+        lambda *args, **kwargs: "http://127.0.0.1:9000/ng-rollout/r/v1",
+    )
+    assert (
+        _agent(sandbox_model_host="host.docker.internal").sandbox_model_url("r")
+        == "http://host.docker.internal:9000/ng-rollout/r/v1"
+    )
+    # Unset, the URL is Gym's own; a non-loopback URL is never rewritten.
+    assert _agent().sandbox_model_url("r") == "http://127.0.0.1:9000/ng-rollout/r/v1"
+    monkeypatch.setattr(
+        AutoOntologyAgent, "resolve_model_base_url", lambda *a, **k: MODEL_URL
+    )
+    assert (
+        _agent(sandbox_model_host="host.docker.internal").sandbox_model_url("r")
+        == MODEL_URL
+    )
+
+
 async def test_an_activation_without_the_task_is_refused() -> None:
     with pytest.raises(HTTPException, match=TASK_METADATA_KEY) as refused:
         agent_app.parse_task(_body(task=None))

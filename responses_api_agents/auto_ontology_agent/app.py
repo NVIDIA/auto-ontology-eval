@@ -29,7 +29,7 @@ import random
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from time import time
 from typing import Any, Optional
 from uuid import uuid4
@@ -75,6 +75,7 @@ TASK_METADATA_KEY = "auto_ontology_task"
 
 # Providers whose sandboxes share the host's loopback, so a loopback model URL works.
 _LOCAL_PROVIDERS = {"docker"}
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "::"}
 
 
 class AutoOntologyTask(BaseModel):
@@ -113,6 +114,11 @@ class AutoOntologyAgentConfig(BaseResponsesAPIAgentConfig):
     # The loopback ports a sandbox's catalog may take. Sandboxes on the host
     # network share loopback, so each takes its own, at random from this range.
     catalog_ports: tuple[int, int] = (20000, 60000)
+    # The host a sandbox calls the Model Server at, in place of Gym's own
+    # address when that is loopback. Docker Desktop (macOS, Windows) runs
+    # sandboxes in a VM, where loopback is the VM's: set it to
+    # host.docker.internal, with the sandbox on a bridge network. Unset on Linux.
+    sandbox_model_host: Optional[str] = None
     catalog_port_attempts: int = Field(default=3, gt=0)
 
 
@@ -149,7 +155,7 @@ def check_model_url_reachable(
 ) -> None:
     """Refuse a loopback model URL for a sandbox that does not share the host's loopback."""
     host = (urlsplit(model_base_url).hostname or "").lower().rstrip(".")
-    loopback = host == "localhost" or host in {"127.0.0.1", "::1", "0.0.0.0", "::"}
+    loopback = host in _LOOPBACK_HOSTS
     if loopback and provider_name not in _LOCAL_PROVIDERS:
         raise HTTPException(
             422,
@@ -186,9 +192,7 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
         provider_config = resolve_provider_config(
             self.config.sandbox_provider, get_global_config_dict()
         )
-        model_base_url = self.resolve_model_base_url(
-            self.config.model_server.name, body.episode_id.capture_key
-        )
+        model_base_url = self.sandbox_model_url(body.episode_id.capture_key)
         check_model_url_reachable(model_base_url, next(iter(provider_config), None))
 
         provider = create_provider(provider_config)
@@ -221,6 +225,17 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
             session_dir=session_dir,
             catalog_port=catalog_port,
         )
+
+    def sandbox_model_url(self, rollout_id: str) -> str:
+        """The rollout's Model Server URL, as the sandbox reaches it."""
+        url = self.resolve_model_base_url(self.config.model_server.name, rollout_id)
+        host = self.config.sandbox_model_host
+        parts = urlsplit(url)
+        if host and (parts.hostname or "") in _LOOPBACK_HOSTS:
+            url = urlunsplit(
+                parts._replace(netloc=f"{host}:{parts.port}" if parts.port else host)
+            )
+        return url
 
     async def _release(self, sandbox: AsyncSandbox, provider: SandboxProvider) -> None:
         """Stop the sandbox, then close its provider; the provider stays open if the stop fails."""
@@ -286,8 +301,8 @@ class AutoOntologyAgent(SimpleResponsesAPIAgent):
             **task.model_dump(),
             "model": self.config.model,
             # The sandbox calls the Model Server itself, on the rollout's route.
-            "model_base_url": self.resolve_model_base_url(
-                self.config.model_server.name, state.request.episode_id.capture_key
+            "model_base_url": self.sandbox_model_url(
+                state.request.episode_id.capture_key
             ),
             # The sandbox's own catalog port wins over the configured settings.
             "environment": {
