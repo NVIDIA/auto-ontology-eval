@@ -2,6 +2,7 @@ from auto_ontology_eval.bird_interact.budget import (
     PHASE1_QUERY_FLOOR,
     Budget,
     MeteredConnector,
+    ask_keep,
 )
 
 
@@ -92,15 +93,31 @@ def test_status_line_names_every_price_and_the_phase2_reserve():
     assert status.startswith("BUDGET: 11 coins left.")
     assert "ask_user 2 coins, submit 3" in status
     assert "retrieve is free" in status
-    assert "ask while one still leaves 6 coins, enough for two submits" in status
-    assert "keep 6 for it" in status
+    # One reserve, explained once: the retry and the follow-up share it.
+    assert "ask while one still leaves 6 coins: one submit to fix this answer" in status
+    assert "one for the follow-up question" in status
+    assert "keep" not in status
+
+
+def test_status_line_frees_the_follow_up_coins_after_a_phase1_miss():
+    status = Budget.start(7.0).status_line(phase=1, phase1_missed=True)
+
+    assert "ask while one still leaves 3 coins, enough for one more submit" in status
+    assert "the coins kept for it are free" in status
+    assert ask_keep(1, phase1_missed=True) == 3.0
+    assert ask_keep(1, phase1_missed=False) == 6.0
+    # Phase 2 has its own retry to keep, whatever Phase 1 did.
+    assert ask_keep(2, phase1_missed=True) == 6.0
 
 
 def test_status_line_in_phase2_drops_the_reserve():
     status = Budget.start(4.0).status_line(phase=2)
 
     assert status.startswith("BUDGET: 4 coins left for this follow-up.")
-    assert "keep" not in status
+    assert status.endswith(
+        "ask while one still leaves 6 coins, enough for two submits."
+    )
+    assert "follow-up question" not in status
 
 
 def test_status_line_once_spent():

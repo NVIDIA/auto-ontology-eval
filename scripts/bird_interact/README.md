@@ -242,8 +242,11 @@ The model itself:
   decides how to spend it: `ask_user` 2, `submit` 3, `run_sql` 1. A submission
   goes to the grader as written — neither run locally first nor rewritten — so
   it costs exactly 3 coins. Questions are allowed while one leaves 6 coins
-  (`ASK_KEEP`, two submissions), and after a wrong grade the agent must ask
-  before submitting again while it can still afford to;
+  (`ASK_KEEP`: a retry and the follow-up's submission). Once Phase 1 is graded
+  wrong the follow-up's share is freed and a question need leave only 3
+  (`ask_keep`), since the follow-up comes only after Phase 1 passes. After a
+  wrong grade the agent must ask before submitting again while it can still
+  afford to;
 - gets each submission's grade back in the same episode: a wrong one is fixed
   and resubmitted, a Phase 1 pass brings the follow-up question into the same
   conversation, and the episode ends on a Phase 2 pass or when no submission

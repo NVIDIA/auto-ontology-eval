@@ -1351,6 +1351,30 @@ def test_unified_asks_only_while_two_submissions_stay_affordable(monkeypatch):
     assert [t["budget_after"] for t in asks] == [6.0]
 
 
+def test_unified_frees_the_follow_up_coins_once_phase1_is_graded_wrong(monkeypatch):
+    def script(task, hooks, seen):
+        seen["outcomes"].append(hooks.submit_sql("SELECT 1"))
+        seen["after"] = hooks.can_ask()
+        seen["status"] = hooks.cost_status()
+        hooks.ask_user("Which year?")
+        seen["outcomes"].append(hooks.submit_sql("SELECT 2"))
+
+    submits = [
+        {"passed": False, "reward": 0.0, "message": "Your SQL is not correct."},
+        {"passed": False, "reward": 0.0, "message": "Your SQL is not correct."},
+    ]
+    ctx, seen = _unified_ctx(monkeypatch, script, submits)
+
+    # 11 - 3 setup leaves 8; the miss leaves 5. Keeping two submissions would
+    # refuse the question; keeping only the next one allows it.
+    state = _run_ainteract(ctx, budget=11.0, task_id="u-freed")
+
+    assert seen["after"] is True
+    assert "free: spend them on getting this one right" in seen["status"]
+    asks = [t for t in state["tool_trajectory"] if t["tool"] == "ask_user"]
+    assert [t["budget_after"] for t in asks] == [3.0]
+
+
 def test_unified_grader_failure_is_a_502(monkeypatch):
     def script(task, hooks, seen):
         seen["outcomes"].append(hooks.submit_sql("SELECT 1"))
