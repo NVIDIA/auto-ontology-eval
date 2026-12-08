@@ -45,12 +45,12 @@ from auto_ontology.retrieval.interactive import (  # noqa: E402
 )
 from . import bird_interact_http as bird_http  # noqa: E402
 from .budget import (  # noqa: E402
+    ASK_KEEP,
     MAX_AGENT_STEPS,
     PHASE1_QUERY_FLOOR,
     TOOL_COSTS,
     Budget,
     MeteredConnector,
-    ask_keep,
     install_budget_refusal_submits_current_sql,
 )
 from .known_issues import is_p1snap_collision  # noqa: E402
@@ -736,7 +736,6 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
     t_start = time.time()
     clock = {"phase": t_start}
     stop: dict[str, Any] = {"reason": None, "error": None}
-    missed = {"phase1": False}
 
     def call(coro: Any) -> Any:
         return asyncio.run_coroutine_threadsafe(coro, loop).result()
@@ -746,8 +745,8 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
         clock["phase"] = time.time()
 
     def ask_user(question_text: str) -> str:
-        if not budget.charge("ask_user", reserve=keep()):
-            return "Not asked: the budget cannot pay for it and still submit."
+        if not budget.charge("ask_user", reserve=ASK_KEEP):
+            return "Not asked: the budget cannot pay for it and still submit twice."
         try:
             answer = call(bird_http.ask_user(req.task_id, question_text))
         except Exception as e:  # noqa: BLE001 — the episode answers without it
@@ -835,15 +834,10 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
                 return outcome_for(status.UNAFFORDABLE, msg)
             follow_up = _with_follow_up_guidance(result.get("follow_up_query", ""))
             return outcome_for(status.PHASE1_PASSED, msg, follow_up)
-        if sess.phase == 1:
-            missed["phase1"] = True
         if budget.exhausted:
             stop["reason"] = "budget_exhausted"
             return outcome_for(status.UNAFFORDABLE, msg)
         return outcome_for(status.FAILED, msg or "Your SQL is not correct.")
-
-    def keep() -> float:
-        return ask_keep(sess.phase, missed["phase1"])
 
     task = interactive.InteractiveTask(
         task_id=req.task_id,
@@ -856,9 +850,9 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
     hooks = interactive.InteractiveHooks(
         ask_user=ask_user,
         submit_sql=submit_sql,
-        cost_status=lambda: budget.status_line(sess.phase, missed["phase1"]),
+        cost_status=lambda: budget.status_line(sess.phase),
         can_ask=lambda: (
-            not sess.clarify_blocked and budget.can_afford("ask_user", keep=keep())
+            not sess.clarify_blocked and budget.can_afford("ask_user", keep=ASK_KEEP)
         ),
         can_run_queries=lambda: budget.can_afford(
             "execute_sql", keep=TOOL_COSTS["submit_sql"]

@@ -35,19 +35,6 @@ PHASE2_RESERVE = 6.0
 # submission costs more than a question, so it asks until only two are left.
 ASK_KEEP = 2 * TOOL_COSTS["submit_sql"]
 
-# Once Phase 1 is graded wrong, its questions need leave only the next
-# submission: the follow-up comes only after Phase 1 passes, so the coins kept
-# for it are worth more spent on passing it.
-ASK_KEEP_AFTER_PHASE1_MISS = TOOL_COSTS["submit_sql"]
-
-
-def ask_keep(phase: int, phase1_missed: bool) -> float:
-    """What a question must leave, given the phase and whether Phase 1 missed."""
-    if phase == 1 and phase1_missed:
-        return ASK_KEEP_AFTER_PHASE1_MISS
-    return ASK_KEEP
-
-
 # The reference agent's MAX_MODEL_TURNS: a hard stop independent of budget.
 MAX_AGENT_STEPS = 60
 
@@ -112,7 +99,7 @@ class Budget:
         with self._lock:
             return self.remaining - TOOL_COSTS[tool] >= keep
 
-    def status_line(self, phase: int = 1, phase1_missed: bool = False) -> str:
+    def status_line(self, phase: int = 1) -> str:
         """The balance and prices, for an agent that budgets its own tool calls.
 
         Read after every tool call, so the agent decides with the current
@@ -128,26 +115,14 @@ class Budget:
             f"full, as is one that errors), run_sql "
             f"{TOOL_COSTS['execute_sql']:g}; retrieve is free. A question costs "
             f"less than a wrong submission: ask while one still leaves "
-            f"{ask_keep(phase, phase1_missed):g} coins"
+            f"{ASK_KEEP:g} coins, enough for two submits."
         )
         if phase != 1:
-            return (
-                f"BUDGET: {left:g} coins left for this follow-up. {prices}, "
-                "enough for two submits."
-            )
-        if phase1_missed:
-            return (
-                f"BUDGET: {left:g} coins left. {prices}, enough for one more "
-                "submit. The follow-up comes only after this answer passes, so "
-                "the coins kept for it are free: spend them on getting this "
-                "one right."
-            )
-        # One reserve, not two: a separate one for the follow-up read as coins
-        # to hold back from questions about this answer.
+            return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
         return (
-            f"BUDGET: {left:g} coins left. {prices}: one submit to fix this "
-            "answer if it is graded wrong, and one for the follow-up question a "
-            "correct answer brings, paid from the same coins."
+            f"BUDGET: {left:g} coins left. {prices} A correct answer is followed "
+            "by a follow-up question paid from the same coins, so keep "
+            f"{PHASE2_RESERVE:g} for it when you can."
         )
 
     def affordable_asks(self, reserve: float = 0.0) -> int:
