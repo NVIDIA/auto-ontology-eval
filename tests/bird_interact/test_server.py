@@ -1262,11 +1262,13 @@ def _fake_unified(script):
     return module, seen
 
 
-def _unified_ctx(monkeypatch, script, submits, phase_transition=None):
+def _unified_ctx(
+    monkeypatch, script, submits, phase_transition=None, ask_answer="the 2023 ones"
+):
     monkeypatch.setenv("AO_BIRD_AGENT", "unified")
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "0")
     module, seen = _fake_unified(script)
-    ctx = list(_ainteract_ctx(MagicMock(), [], submits, phase_transition))
+    ctx = list(_ainteract_ctx(MagicMock(), [], submits, phase_transition, ask_answer))
     ctx.append(patch.object(server_mod, "_unified_agent", return_value=module))
     return ctx, seen
 
@@ -1349,6 +1351,42 @@ def test_unified_asks_only_while_two_submissions_stay_affordable(monkeypatch):
     assert seen["outcomes"][0].status == "failed"
     asks = [t for t in state["tool_trajectory"] if t["tool"] == "ask_user"]
     assert [t["budget_after"] for t in asks] == [6.0]
+
+
+def test_unified_first_submit_waits_until_ten_coins_are_left(monkeypatch):
+    def script(task, hooks, seen):
+        seen["held"] = hooks.submit_refusal()
+        seen["status"] = hooks.cost_status()
+        hooks.ask_user("Which year?")
+        seen["at_eleven"] = hooks.submit_refusal()
+        hooks.ask_user("Which columns?")
+        seen["at_nine"] = hooks.submit_refusal()
+        seen["outcomes"].append(hooks.submit_sql("SELECT 1"))
+
+    submits = [{"passed": False, "reward": 0.0, "message": "Your SQL is not correct."}]
+    ctx, seen = _unified_ctx(monkeypatch, script, submits)
+
+    # 16 - 3 setup leaves 13; two questions bring it to 9.
+    _run_ainteract(ctx, budget=16.0, task_id="u-first-submit")
+
+    assert seen["held"].startswith("Not submitted: 13 coins are left")
+    assert "Do not submit while more than 10 are left" in seen["status"]
+    assert seen["at_eleven"] is not None
+    assert seen["at_nine"] is None
+
+
+def test_unified_first_submit_is_not_held_once_questions_are_blocked(monkeypatch):
+    def script(task, hooks, seen):
+        hooks.ask_user("Which year?")
+        seen["held"] = hooks.submit_refusal()
+
+    ctx, seen = _unified_ctx(
+        monkeypatch, script, [], ask_answer=server_mod._USER_SIM_FALLBACK
+    )
+
+    _run_ainteract(ctx, budget=20.0, task_id="u-blocked")
+
+    assert seen["held"] is None
 
 
 def test_unified_grader_failure_is_a_502(monkeypatch):

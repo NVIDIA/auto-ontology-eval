@@ -847,15 +847,28 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
         knowledge=sess.knowledge,
         max_tool_calls=MAX_AGENT_STEPS,
     )
+
+    def can_ask() -> bool:
+        return not sess.clarify_blocked and budget.can_afford("ask_user", keep=ASK_KEEP)
+
+    def first_submit_held() -> bool:
+        """Whether this phase's first submission still waits for a question."""
+        submitted = any(
+            t["tool"] == "submit_sql" and t["phase"] == sess.phase
+            for t in sess.tool_trajectory
+        )
+        return not submitted and can_ask()
+
     hooks = interactive.InteractiveHooks(
         ask_user=ask_user,
         submit_sql=submit_sql,
-        cost_status=lambda: budget.status_line(sess.phase),
-        can_ask=lambda: (
-            not sess.clarify_blocked and budget.can_afford("ask_user", keep=ASK_KEEP)
-        ),
+        cost_status=lambda: budget.status_line(sess.phase, first_submit_held()),
+        can_ask=can_ask,
         can_run_queries=lambda: budget.can_afford(
             "execute_sql", keep=TOOL_COSTS["submit_sql"]
+        ),
+        submit_refusal=lambda: (
+            budget.first_submit_refusal() if first_submit_held() else None
         ),
     )
     logger.info(

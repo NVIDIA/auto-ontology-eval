@@ -243,7 +243,9 @@ The model itself:
   goes to the grader as written — neither run locally first nor rewritten — so
   it costs exactly 3 coins. Questions are allowed while one leaves 6 coins
   (`ASK_KEEP`, two submissions), and after a wrong grade the agent must ask
-  before submitting again while it can still afford to;
+  before submitting again while it can still afford to. A phase's first
+  submission waits until no more than 10 coins are left
+  (`FIRST_SUBMIT_MAX_LEFT`) while a question can still be asked;
 - gets each submission's grade back in the same episode: a wrong one is fixed
   and resubmitted, a Phase 1 pass brings the follow-up question into the same
   conversation, and the episode ends on a Phase 2 pass or when no submission

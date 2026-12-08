@@ -35,6 +35,11 @@ PHASE2_RESERVE = 6.0
 # submission costs more than a question, so it asks until only two are left.
 ASK_KEEP = 2 * TOOL_COSTS["submit_sql"]
 
+# The unified agent's first submission in a phase waits until no more than this
+# is left, while a question can still be asked: a budget this large is sized
+# for questions (2 coins per ambiguity), and a first guess wastes it.
+FIRST_SUBMIT_MAX_LEFT = 10.0
+
 # The reference agent's MAX_MODEL_TURNS: a hard stop independent of budget.
 MAX_AGENT_STEPS = 60
 
@@ -99,7 +104,20 @@ class Budget:
         with self._lock:
             return self.remaining - TOOL_COSTS[tool] >= keep
 
-    def status_line(self, phase: int = 1) -> str:
+    def first_submit_refusal(self) -> str | None:
+        """Why a phase's first submission waits, or None once it may be graded."""
+        left = self.remaining
+        if left <= FIRST_SUBMIT_MAX_LEFT:
+            return None
+        return (
+            f"Not submitted: {left:g} coins are left, and the first submit waits "
+            f"until no more than {FIRST_SUBMIT_MAX_LEFT:g} are. Ask the user about "
+            "what the lookups left open -- a term several columns could answer, "
+            "a definition that does not fit the data, the output columns -- or "
+            "run_sql to check the draft, then submit."
+        )
+
+    def status_line(self, phase: int = 1, first_submit_held: bool = False) -> str:
         """The balance and prices, for an agent that budgets its own tool calls.
 
         Read after every tool call, so the agent decides with the current
@@ -117,6 +135,11 @@ class Budget:
             f"less than a wrong submission: ask while one still leaves "
             f"{ASK_KEEP:g} coins, enough for two submits."
         )
+        if first_submit_held and left > FIRST_SUBMIT_MAX_LEFT:
+            prices += (
+                f" Do not submit while more than {FIRST_SUBMIT_MAX_LEFT:g} are "
+                "left: ask or run_sql first."
+            )
         if phase != 1:
             return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
         return (
