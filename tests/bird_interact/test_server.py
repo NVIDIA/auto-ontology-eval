@@ -1326,26 +1326,29 @@ def test_unified_runs_both_phases_in_one_episode(monkeypatch):
     assert [t["phase"] for t in state["tool_trajectory"]] == [1, 1, 1, 2]
 
 
-def test_unified_asks_only_while_a_submission_stays_affordable(monkeypatch):
+def test_unified_asks_only_while_two_submissions_stay_affordable(monkeypatch):
     def script(task, hooks, seen):
         seen["before"] = hooks.can_ask()
         hooks.ask_user("Which year?")
         seen["after"] = hooks.can_ask()
+        seen["refused"] = hooks.ask_user("Which year again?")
         seen["queries"] = hooks.can_run_queries()
         seen["outcomes"].append(hooks.submit_sql("SELECT 1"))
 
     submits = [{"passed": False, "reward": 0.0, "message": "Your SQL is not correct."}]
     ctx, seen = _unified_ctx(monkeypatch, script, submits)
 
-    # 8 - 3 setup leaves 5: one ask leaves the 3 a submission needs.
-    state = _run_ainteract(ctx, budget=8.0, task_id="u-asks")
+    # 11 - 3 setup leaves 8: one ask leaves the 6 two submissions need.
+    state = _run_ainteract(ctx, budget=11.0, task_id="u-asks")
 
     assert seen["before"] is True
     assert seen["after"] is False
-    assert seen["queries"] is False
-    assert seen["outcomes"][0].status == "unaffordable"
-    assert state["stop_reason"] == "budget_exhausted"
-    assert state["budget_remaining"] == -1.0
+    assert seen["refused"].startswith("Not asked")
+    # A query may still spend below two submissions: it keeps one.
+    assert seen["queries"] is True
+    assert seen["outcomes"][0].status == "failed"
+    asks = [t for t in state["tool_trajectory"] if t["tool"] == "ask_user"]
+    assert [t["budget_after"] for t in asks] == [6.0]
 
 
 def test_unified_grader_failure_is_a_502(monkeypatch):

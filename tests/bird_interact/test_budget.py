@@ -92,6 +92,7 @@ def test_status_line_names_every_price_and_the_phase2_reserve():
     assert status.startswith("BUDGET: 11 coins left.")
     assert "ask_user 2 coins, submit 3" in status
     assert "retrieve is free" in status
+    assert "ask while one still leaves 6 coins, enough for two submits" in status
     assert "keep 6 for it" in status
 
 

@@ -45,6 +45,7 @@ from auto_ontology.retrieval.interactive import (  # noqa: E402
 )
 from . import bird_interact_http as bird_http  # noqa: E402
 from .budget import (  # noqa: E402
+    ASK_KEEP,
     MAX_AGENT_STEPS,
     PHASE1_QUERY_FLOOR,
     TOOL_COSTS,
@@ -744,8 +745,8 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
         clock["phase"] = time.time()
 
     def ask_user(question_text: str) -> str:
-        if not budget.charge("ask_user", reserve=TOOL_COSTS["submit_sql"]):
-            return "Not asked: the budget cannot pay for it and still submit."
+        if not budget.charge("ask_user", reserve=ASK_KEEP):
+            return "Not asked: the budget cannot pay for it and still submit twice."
         try:
             answer = call(bird_http.ask_user(req.task_id, question_text))
         except Exception as e:  # noqa: BLE001 — the episode answers without it
@@ -851,8 +852,7 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
         submit_sql=submit_sql,
         cost_status=lambda: budget.status_line(sess.phase),
         can_ask=lambda: (
-            not sess.clarify_blocked
-            and budget.can_afford("ask_user", keep=TOOL_COSTS["submit_sql"])
+            not sess.clarify_blocked and budget.can_afford("ask_user", keep=ASK_KEEP)
         ),
         can_run_queries=lambda: budget.can_afford(
             "execute_sql", keep=TOOL_COSTS["submit_sql"]

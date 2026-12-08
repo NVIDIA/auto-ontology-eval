@@ -31,6 +31,10 @@ TOOL_COSTS = {
 # and two queries to look at the data first.
 PHASE2_RESERVE = 6.0
 
+# What the unified agent's questions must leave: two submissions. A wrong
+# submission costs more than a question, so it asks until only two are left.
+ASK_KEEP = 2 * TOOL_COSTS["submit_sql"]
+
 # The reference agent's MAX_MODEL_TURNS: a hard stop independent of budget.
 MAX_AGENT_STEPS = 60
 
@@ -109,7 +113,9 @@ class Budget:
             f"Prices: ask_user {TOOL_COSTS['ask_user']:g} coins, submit "
             f"{TOOL_COSTS['submit_sql']:g} (a wrong submission is charged in "
             f"full, as is one that errors), run_sql "
-            f"{TOOL_COSTS['execute_sql']:g}; retrieve is free."
+            f"{TOOL_COSTS['execute_sql']:g}; retrieve is free. A question costs "
+            f"less than a wrong submission: ask while one still leaves "
+            f"{ASK_KEEP:g} coins, enough for two submits."
         )
         if phase != 1:
             return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
