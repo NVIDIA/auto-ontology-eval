@@ -59,14 +59,24 @@ def post(url: str, payload: dict, timeout: float = 120.0) -> dict:
 
 
 def start_auto_ontology_adapter(
-    port: int, log_path: Path | None = None
+    port: int,
+    log_path: Path | None = None,
+    env_defaults: dict[str, str] | None = None,
+    env_overrides: dict[str, str] | None = None,
 ) -> subprocess.Popen:
     """Serve ``auto_ontology_eval.bird_interact.server`` on *port* with the repo's ``.env``.
 
     Output goes to *log_path* when given, otherwise to this process's terminal.
+    *env_defaults* apply only to variables that neither the environment nor
+    ``.env`` sets; *env_overrides* win over both.
     """
     dotenv_vars = load_env(REPO_ROOT / ".env")
-    env = {**os.environ, **dotenv_vars}
+    env = {
+        **(env_defaults or {}),
+        **os.environ,
+        **dotenv_vars,
+        **(env_overrides or {}),
+    }
     log_file = open(log_path, "w") if log_path else None
     proc = subprocess.Popen(
         [

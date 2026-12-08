@@ -86,6 +86,9 @@ AINTERACT_CSV_COLUMNS = [
     "exec_error_p1",
     "exec_error_p2",
     "stop_reason",
+    "bird_agent",
+    "asks",
+    "lookups_before_first_ask",
     "error",
 ]
 
@@ -439,6 +442,12 @@ def _ainteract_record(task: dict, dataset_label: str) -> dict[str, Any]:
         "exec_error_p1": None,
         "exec_error_p2": None,
         "stop_reason": None,
+        "bird_agent": None,
+        "asks": 0,
+        "coins_by_tool": {},
+        "lookups": {},
+        "lookups_before_first_ask": None,
+        "agent_trajectory": [],
         "dialogue_history": [],
         "tool_trajectory": [],
         "initial_extracted_entities": [],
@@ -545,6 +554,12 @@ def run_task_ainteract(
             "phase2_submits": len(submits[2]),
             "total_reward": state.get("total_reward", 0.0),
             "stop_reason": state.get("stop_reason"),
+            "bird_agent": state.get("bird_agent", "coordinator"),
+            "asks": sum(t["tool"] == "ask_user" for t in trajectory),
+            "coins_by_tool": state.get("coins_by_tool", {}),
+            "lookups": state.get("agent_lookups", {}),
+            "lookups_before_first_ask": state.get("agent_lookups_before_first_ask"),
+            "agent_trajectory": state.get("agent_trajectory", []),
             "dialogue_history": state.get("dialogue_history", []),
             "tool_trajectory": trajectory,
             "initial_extracted_entities": state.get("initial_extracted_entities", []),
@@ -590,6 +605,14 @@ def main() -> None:
         choices=["c-interact", "a-interact"],
         default="c-interact",
         help="Interaction protocol (default: c-interact)",
+    )
+    parser.add_argument(
+        "--agent",
+        choices=["coordinator", "unified"],
+        default=None,
+        help="a-Interact agent: the step-by-step coordinator, or one budget-aware "
+        "Auto Ontology episode per task (sets AO_BIRD_AGENT; default: "
+        "AO_BIRD_AGENT, else coordinator)",
     )
     parser.add_argument(
         "--output",
@@ -754,7 +777,14 @@ def main() -> None:
     adapter_log = run_dir / f"{args.output}_adapter.log"
     print(f"\nStarting Auto Ontology adapter on :{args.agent_port} ...")
     print(f"  (adapter logs → {adapter_log})")
-    adapter_proc = start_auto_ontology_adapter(args.agent_port, log_path=adapter_log)
+    # a-Interact charges 2 coins per ask; the output-type question answers
+    # none of the task's ambiguities, so it is off unless .env turns it on.
+    adapter_proc = start_auto_ontology_adapter(
+        args.agent_port,
+        log_path=adapter_log,
+        env_defaults={"ASK_OUTPUT_TYPE": "false"} if ainteract else None,
+        env_overrides={"AO_BIRD_AGENT": args.agent} if args.agent else None,
+    )
 
     t_run_start = time.time()
     n_pass = n_fail = n_error = 0

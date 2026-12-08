@@ -90,6 +90,35 @@ class Budget:
             self.remaining = -1.0
         return True
 
+    def can_afford(self, tool: str, keep: float = 0.0) -> bool:
+        """Whether *tool* can be paid for with at least *keep* coins left after it."""
+        with self._lock:
+            return self.remaining - TOOL_COSTS[tool] >= keep
+
+    def status_line(self, phase: int = 1) -> str:
+        """The balance and prices, for an agent that budgets its own tool calls.
+
+        Read after every tool call, so the agent decides with the current
+        balance: what to look up for free, whether a question is worth 2 coins,
+        and when to stop checking and submit.
+        """
+        left = self.remaining
+        if left < 0:
+            return "BUDGET: spent. Nothing more can be asked or submitted."
+        prices = (
+            f"Prices: ask_user {TOOL_COSTS['ask_user']:g} coins, submit "
+            f"{TOOL_COSTS['submit_sql']:g} (a wrong submission is charged in "
+            f"full, as is one that errors), run_sql "
+            f"{TOOL_COSTS['execute_sql']:g}; retrieve is free."
+        )
+        if phase != 1:
+            return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
+        return (
+            f"BUDGET: {left:g} coins left. {prices} A correct answer is followed "
+            "by a follow-up question paid from the same coins, so keep "
+            f"{PHASE2_RESERVE:g} for it when you can."
+        )
+
     def affordable_asks(self, reserve: float = 0.0) -> int:
         """Asks that still leave one submission, or *reserve* if that is more.
 
@@ -109,8 +138,8 @@ class MeteredConnector:
     validates SQL. The reference agent can only do that through execute_sql
     at 1 coin a query, so each execute() here is charged the same, and one the
     budget can't cover raises BudgetExhausted instead of running. Everything
-    else (schema introspection, qualify, ...) passes through uncharged, as the
-    reference charges its schema once through get_schema.
+    else (schema introspection, qualify, ...) passes through uncharged: the
+    schema is in Auto Ontology's semantic layer.
 
     *on_query* is told about every query, charged or refused, so the session
     can record it in its trajectory. *phase* says which a-Interact phase is

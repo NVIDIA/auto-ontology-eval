@@ -59,6 +59,15 @@ class AdapterSession:
     tool_trajectory: list = field(default_factory=list)
     # Auto Ontology interactive session handle
     auto_ontology_session: Any = None
+    # a-Interact only: "coordinator" (the step-by-step coordinator above) or
+    # "unified" (one budget-aware Auto Ontology episode per task; see
+    # server._run_unified_session). Chosen by AO_BIRD_AGENT at init_session.
+    agent: str = "coordinator"
+    # Unified only: the task's database, the question's knowledge base as a
+    # searchable Auto Ontology SessionKnowledge, and the episode's statistics.
+    db_name: str = ""
+    knowledge: Any = None
+    agent_stats: dict = field(default_factory=dict)
 
 
 # Module-level session store

@@ -142,6 +142,7 @@ All three (except `run_bird_interact_cinteract.py`) require `:6001` and
 | `--include IDS...` / `--exclude IDS...` | Run only / skip specific instance_ids. |
 | `--force-include IDS...` | Guarantee these instance_ids are in the run, fill the rest of `--limit` from the remaining pool. |
 | `--agent-port` (default 6003) | Auto-Ontology adapter port. |
+| `--agent {coordinator,unified}` | a-Interact only: which agent answers each task (see [Unified agent](#unified-agent)). Sets `AO_BIRD_AGENT` for the adapter, over `.env`; default is `AO_BIRD_AGENT`, else `coordinator`. |
 | `--phase-timeout` (default 1800s for a-interact, 600s for c-interact) | Per `run_session` HTTP call. a-Interact matches the reference orchestrator's 1800s; c-Interact stays at 600s. |
 | `--health-timeout` (default 10s) | Per-service health-check timeout before giving up. |
 | `--overwrite` | Overwrite an existing output stem instead of failing. |
@@ -182,7 +183,7 @@ and its retries — and charges every action at the reference tool prices
 
 | Action | Cost |
 | --- | --- |
-| Schema + all KB definitions, bought once at session start | 1 + 1 |
+| Schema + all column meanings + all KB definitions, bought once at session start | 1 + 1 + 1 |
 | Each query Auto Ontology runs against the database (`execute_sql`) | 1 |
 | `ask_user` | 2 |
 | `submit_sql` | 3 |
@@ -219,9 +220,52 @@ What differs from c-Interact:
 
 Output records carry `initial_budget`, `budget_used`, charged and refused
 query counts (`queries`, `queries_refused`), per-phase submission counts and a `stop_reason` (`done`, `budget_exhausted`, `repeated_sql`, ...)
-in place of c-Interact's debug columns. The default output stem is
-`ainteract_query_all`. `analyze_bird_interact.py` reads c-Interact records
-only.
+in place of c-Interact's debug columns, plus `bird_agent`, `asks`,
+`coins_by_tool` and, for the unified agent, `lookups`,
+`lookups_before_first_ask` and `agent_trajectory`. The default output stem is
+`ainteract_query_all`. `analyze_bird_interact.py` is written for c-Interact
+records; on an a-Interact run it adds a "Bird-Coin Usage" section split by
+agent.
+
+### Unified agent
+
+`AO_BIRD_AGENT=unified` (or `--agent unified`) replaces the coordinator's
+step-by-step loop for a-Interact with one budget-aware Auto Ontology ReAct
+episode per task (`auto_ontology.retrieval.interactive.run_interactive_task`).
+The model itself:
+
+- looks up the semantic layer (`retrieve` with `purpose=information`: terms,
+  attributes, column meanings, JSONB keys) and the task's knowledge base, which
+  the adapter bought up front (`purpose=knowledge`), for free, and asks the user
+  only what those leave open — one question per `ask_user`;
+- reads a `BUDGET:` line after every tool call (`Budget.status_line`) and
+  decides how to spend it: `ask_user` 2, `submit` 3, `run_sql` 1. A submission
+  goes to the grader as written — neither run locally first nor rewritten — so
+  it costs exactly 3 coins;
+- gets each submission's grade back in the same episode: a wrong one is fixed
+  and resubmitted, a Phase 1 pass brings the follow-up question into the same
+  conversation, and the episode ends on a Phase 2 pass or when no submission
+  is affordable.
+
+The adapter still buys schema, column meanings and KB for 3 coins up front.
+It charges the reference prices and relays asks, submissions and the phase
+transition. It does not cap clarification turns, hold a Phase 1 query floor,
+or stop on a repeated SQL: `ask_user` is offered only while it leaves a
+submission's 3 coins, and the episode refuses to resend a query already
+graded wrong. The numeric-type and row-order rewrites the coordinator applies
+before grading are shared with it. The similar-table row counts `retrieve`
+would run are off (`TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS=0`), so `retrieve`
+stays free. Requires an Auto Ontology install that has
+`run_interactive_task`; the coordinator runs on older pins.
+
+Compare the two on the same subset:
+
+```bash
+uv run python scripts/bird_interact/run_all_bird_interact.py --mode a-interact \
+  --agent coordinator --include <ids...> --output ab_coordinator
+uv run python scripts/bird_interact/run_all_bird_interact.py --mode a-interact \
+  --agent unified --include <ids...> --output ab_unified
+```
 
 ## 5. Results — where and what format
 
@@ -267,6 +311,7 @@ error), each as `n/total (pct%)`:
 | --- | --- | --- |
 | `BIRD_INTERACT_ADK_DIR` | `start_bird_services.sh`, `eval_bird_interact.py`, `run_bird_interact_cinteract.py` | Overrides the ADK checkout path (default `third_party/BIRD-Interact/BIRD-Interact-ADK`). Not in `.env.example`. |
 | `START_BIRD_SERVICES_DRY_RUN` | `start_bird_services.sh` | Set to print the command instead of running it. |
+| `AO_BIRD_AGENT` | adapter (`server.py`) | `coordinator` (default) or `unified`: which agent answers an a-Interact task. c-Interact always uses the coordinator. |
 
 General prerequisites (Postgres, `.env`, `uv sync`) are covered in the
 top-level [README.md](../../README.md#quickstart) — they apply here too.
