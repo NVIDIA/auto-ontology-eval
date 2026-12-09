@@ -32,7 +32,7 @@ import sqlite3
 import time
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, LiteralString, Optional, Protocol, cast
 from urllib.parse import unquote, urlparse
 
 ResultSet = list[tuple[Any, ...]]
@@ -79,6 +79,7 @@ __all__ = [
     "beaver_result_match",
     "matcher_for",
     "timeout_for",
+    "dsns_by_db",
     "gold_result_tag",
     "execute_and_compare",
 ]
@@ -290,23 +291,52 @@ class SqliteExecutor:
                 return None, "timeout"
 
 
-def _run_postgres(dsn: str, sql: str) -> tuple[Optional[ResultSet], str]:
+def dsns_by_db(connection_strings: str, schemes: tuple[str, ...]) -> dict[str, str]:
+    """Map physical database name to DSN for selected URI schemes."""
+    out: dict[str, str] = {}
+    for raw in connection_strings.split(","):
+        dsn = raw.strip()
+        parsed = urlparse(dsn)
+        if parsed.scheme not in schemes:
+            continue
+        database = unquote(parsed.path.lstrip("/"))
+        if database:
+            out[database] = dsn
+    return out
+
+
+def _run_postgres(
+    dsn: str, sql: str, read_only: bool = False
+) -> tuple[Optional[ResultSet], str]:
     try:
         import psycopg
 
+        # psycopg types queries as LiteralString to flag string-built SQL; this
+        # one is a benchmark or model query by design.
+        query = cast(LiteralString, sql)
         with psycopg.connect(dsn) as conn, conn.cursor() as cur:
-            cur.execute(sql)
+            if read_only:
+                conn.set_read_only(True)
+                # A prepared statement accepts one command only, preventing a
+                # model response from escaping the read-only transaction.
+                cur.execute(query, prepare=True)
+            else:
+                cur.execute(query)
             return cur.fetchall(), ""
     except Exception:
         return None, "error"
 
 
-def _run_mysql(dsn: str, sql: str) -> tuple[Optional[ResultSet], str]:
+def _run_mysql(
+    dsn: str, sql: str, read_only: bool = False
+) -> tuple[Optional[ResultSet], str]:
     try:
         import mysql.connector
 
         with contextlib.closing(mysql.connector.connect(**_mysql_params(dsn))) as conn:
             with contextlib.closing(conn.cursor()) as cur:
+                if read_only:
+                    conn.start_transaction(readonly=True)
                 cur.execute(sql)
                 return list(cur.fetchall()), ""
     except Exception:
@@ -340,9 +370,11 @@ class MySqlExecutor:
         *,
         max_concurrency: int = 8,
         timeout_s: float = 30.0,
+        read_only: bool = False,
     ) -> None:
         self._dsn_for_db = dsn_for_db
         self.timeout_s = timeout_s
+        self._read_only = read_only
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     async def execute(
@@ -354,7 +386,7 @@ class MySqlExecutor:
         async with self._semaphore:
             try:
                 return await asyncio.wait_for(
-                    asyncio.to_thread(_run_mysql, dsn, sql),
+                    asyncio.to_thread(_run_mysql, dsn, sql, self._read_only),
                     timeout=self.timeout_s if timeout_s is None else timeout_s,
                 )
             except asyncio.TimeoutError:
@@ -362,31 +394,44 @@ class MySqlExecutor:
 
 
 class PostgresExecutor:
-    """Executes against a single Postgres DSN (WideWorldImporters).
+    """Executes against Postgres.
 
-    ``db_id`` is accepted and ignored: the dataset is one database, and keeping
-    the signature identical to :class:`SqliteExecutor` lets the verifier stay
-    dialect-agnostic.
+    A single DSN serves a one-database dataset (WideWorldImporters) and ignores
+    ``db_id``. A ``db_id`` -> DSN mapping serves TIGER, which loads one physical
+    database per task.
     """
 
     def __init__(
         self,
-        dsn: str,
+        dsn: str | dict[str, str],
         *,
         max_concurrency: int = 8,
         timeout_s: float = 30.0,
+        read_only: bool = False,
     ) -> None:
-        self._dsn = dsn
+        self._dsn = dsn if isinstance(dsn, str) else None
+        self._dsn_for_db = dsn if isinstance(dsn, dict) else {}
         self.timeout_s = timeout_s
+        self._read_only = read_only
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     async def execute(
         self, db_id: str, sql: str, *, timeout_s: Optional[float] = None
     ) -> tuple[Optional[ResultSet], str]:
+        dsn = self._dsn or self._dsn_for_db.get(db_id)
+        if dsn is None:
+            folded = [
+                value
+                for name, value in self._dsn_for_db.items()
+                if name.casefold() == db_id.casefold()
+            ]
+            dsn = folded[0] if len(folded) == 1 else None
+        if dsn is None:
+            return None, "error"
         async with self._semaphore:
             try:
                 return await asyncio.wait_for(
-                    asyncio.to_thread(_run_postgres, self._dsn, sql),
+                    asyncio.to_thread(_run_postgres, dsn, sql, self._read_only),
                     timeout=self.timeout_s if timeout_s is None else timeout_s,
                 )
             except asyncio.TimeoutError:

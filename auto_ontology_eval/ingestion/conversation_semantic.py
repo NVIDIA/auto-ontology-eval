@@ -234,7 +234,7 @@ def _wipe(*, database_name: str) -> None:
         ("node", get_conversation_semantic_vdb),
         ("path", get_one_hop_path_vdb),
     ):
-        factory(database_name=database_name).delete_by_database(database_name)
+        factory().delete_by_database(database_name)
         logger.info("Cleared the %s vectors.", name)
 
 

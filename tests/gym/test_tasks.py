@@ -21,7 +21,11 @@ from typing import Any
 import pytest
 
 import main
-from auto_ontology_eval.gym.tasks import DATASETS, build_records
+from auto_ontology_eval.gym.tasks import (
+    DATASETS,
+    REACT_TASK_METADATA_KEY,
+    build_records,
+)
 from scripts import build_gym_tasks
 
 QUESTION = {
@@ -85,25 +89,22 @@ def test_build_gym_tasks_offers_no_evidence_for_beaver_only(
     assert "only for beaverbench, not bird" in capsys.readouterr().err
 
 
-def test_react_tasks_carry_the_task_in_the_agent_context(root: Path) -> None:
-    """The ReAct agent reads the task from its seed, not from a prompt."""
+def test_react_tasks_carry_the_task_in_the_activation_metadata(root: Path) -> None:
+    """The ReAct agent reads the task from the activation's metadata, not from a prompt."""
     [record] = build_records(DATASETS["beaverbench"], root, "react")
 
-    assert record["agent_context"] == {
-        "agent": {
-            "values": {
-                "question": QUESTION["question"],
-                "evidence": QUESTION["evidence"],
-                "database": QUESTION["db_id"],
-            }
-        }
+    metadata = record["responses_create_params"]["metadata"]
+    assert json.loads(metadata[REACT_TASK_METADATA_KEY]) == {
+        "question": QUESTION["question"],
+        "evidence": QUESTION["evidence"],
+        "database": QUESTION["db_id"],
     }
     # The grader's fields stay, and no schema dump is built.
     assert record["gt_sql"] == QUESTION["SQL"]
     assert record["sql_context"] == ""
 
 
-def test_other_arms_carry_no_agent_context(root: Path) -> None:
+def test_other_arms_carry_no_task_metadata(root: Path) -> None:
     [record] = build_records(DATASETS["beaverbench"], root, "auto_ontology")
 
-    assert "agent_context" not in record
+    assert "metadata" not in record["responses_create_params"]
