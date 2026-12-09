@@ -966,6 +966,9 @@ async def init_session(req: InitSessionRequest):
         # Its prompt says retrieve is free; the row counts beside similar
         # tables would be charged as queries.
         os.environ.setdefault("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "0")
+        # A clipped column meaning (e.g. a JSONB field list) can leave the
+        # model asking the user, at 2 coins, what the catalog already says.
+        os.environ["TEXT_TO_SQL_REACT_CLIP_CATALOG"] = "false"
         sess.knowledge = _unified_agent().SessionKnowledge.from_formatted(
             external_kb, external_kb_children_map
         )

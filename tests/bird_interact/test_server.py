@@ -9,6 +9,7 @@ All Auto Ontology and Bird HTTP calls are mocked — no external services needed
 
 from __future__ import annotations
 
+import os
 import sys
 import types
 from contextlib import ExitStack, asynccontextmanager
@@ -1267,6 +1268,7 @@ def _unified_ctx(
 ):
     monkeypatch.setenv("AO_BIRD_AGENT", "unified")
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "0")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
     module, seen = _fake_unified(script)
     ctx = list(_ainteract_ctx(MagicMock(), [], submits, phase_transition, ask_answer))
     ctx.append(patch.object(server_mod, "_unified_agent", return_value=module))
@@ -1326,6 +1328,14 @@ def test_unified_runs_both_phases_in_one_episode(monkeypatch):
         "submit_sql",
     ]
     assert [t["phase"] for t in state["tool_trajectory"]] == [1, 1, 1, 2]
+
+
+def test_unified_shows_the_catalog_unclipped(monkeypatch):
+    ctx, _ = _unified_ctx(monkeypatch, lambda task, hooks, seen: None, [])
+
+    _run_ainteract(ctx, budget=20.0, task_id="u-clip")
+
+    assert os.environ["TEXT_TO_SQL_REACT_CLIP_CATALOG"] == "false"
 
 
 def test_unified_asks_only_while_two_submissions_stay_affordable(monkeypatch):

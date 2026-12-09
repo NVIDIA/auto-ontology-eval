@@ -259,7 +259,8 @@ submission's 3 coins, and the episode refuses to resend a query already
 graded wrong. The numeric-type and row-order rewrites the coordinator applies
 before grading are shared with it. The similar-table row counts `retrieve`
 would run are off (`TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS=0`), so `retrieve`
-stays free. Requires an Auto Ontology install that has
+stays free, and `retrieve` always shows descriptions and column meanings whole
+(`TEXT_TO_SQL_REACT_CLIP_CATALOG=false`, over `.env`). Requires an Auto Ontology install that has
 `run_interactive_task`; the coordinator runs on older pins.
 
 Compare the two on the same subset:
