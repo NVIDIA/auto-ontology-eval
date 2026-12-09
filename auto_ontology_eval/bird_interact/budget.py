@@ -31,11 +31,22 @@ TOOL_COSTS = {
 # and two queries to look at the data first.
 PHASE2_RESERVE = 6.0
 
+# What the unified agent's questions must leave: two submissions. A wrong
+# submission costs more than a question, so it asks until only two are left.
+ASK_KEEP = 2 * TOOL_COSTS["submit_sql"]
+
+# The unified agent's first submission in a phase waits until no more than this
+# is left, while a question can still be asked: a budget this large is sized
+# for questions (2 coins per ambiguity), and a first guess wastes it.
+FIRST_SUBMIT_MAX_LEFT = 10.0
+
 # The reference agent's MAX_MODEL_TURNS: a hard stop independent of budget.
 MAX_AGENT_STEPS = 60
 
-# Phase 1 queries and asks stop once this many coins are left. The coins stay
-# in the same wallet: a submission can spend them, and phase 2 has no floor.
+# Phase 1 queries and asks stop once this many coins are left. Queries stop
+# only until a phase-1 submission fails: the retry may spend them, since phase 2
+# needs phase 1 to pass. The coins stay in the same wallet: a submission can
+# spend them, and phase 2 has no floor.
 PHASE1_QUERY_FLOOR = 4.0
 
 
@@ -88,6 +99,55 @@ class Budget:
             self.remaining = -1.0
         return True
 
+    def can_afford(self, tool: str, keep: float = 0.0) -> bool:
+        """Whether *tool* can be paid for with at least *keep* coins left after it."""
+        with self._lock:
+            return self.remaining - TOOL_COSTS[tool] >= keep
+
+    def first_submit_refusal(self) -> str | None:
+        """Why a phase's first submission waits, or None once it may be graded."""
+        left = self.remaining
+        if left <= FIRST_SUBMIT_MAX_LEFT:
+            return None
+        return (
+            f"Not submitted: {left:g} coins are left, and the first submit waits "
+            f"until no more than {FIRST_SUBMIT_MAX_LEFT:g} are. Ask the user about "
+            "what the lookups left open -- a term several columns could answer, "
+            "a definition that does not fit the data, the output columns -- or "
+            "run_sql to check the draft, then submit."
+        )
+
+    def status_line(self, phase: int = 1, first_submit_held: bool = False) -> str:
+        """The balance and prices, for an agent that budgets its own tool calls.
+
+        Read after every tool call, so the agent decides with the current
+        balance: what to look up for free, whether a question is worth 2 coins,
+        and when to stop checking and submit.
+        """
+        left = self.remaining
+        if left < 0:
+            return "BUDGET: spent. Nothing more can be asked or submitted."
+        prices = (
+            f"Prices: ask_user {TOOL_COSTS['ask_user']:g} coins, submit "
+            f"{TOOL_COSTS['submit_sql']:g} (a wrong submission is charged in "
+            f"full, as is one that errors), run_sql "
+            f"{TOOL_COSTS['execute_sql']:g}; retrieve is free. A question costs "
+            f"less than a wrong submission: ask while one still leaves "
+            f"{ASK_KEEP:g} coins, enough for two submits."
+        )
+        if first_submit_held and left > FIRST_SUBMIT_MAX_LEFT:
+            prices += (
+                f" Do not submit while more than {FIRST_SUBMIT_MAX_LEFT:g} are "
+                "left: ask or run_sql first."
+            )
+        if phase != 1:
+            return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
+        return (
+            f"BUDGET: {left:g} coins left. {prices} A correct answer is followed "
+            "by a follow-up question paid from the same coins, so keep "
+            f"{PHASE2_RESERVE:g} for it when you can."
+        )
+
     def affordable_asks(self, reserve: float = 0.0) -> int:
         """Asks that still leave one submission, or *reserve* if that is more.
 
@@ -107,8 +167,8 @@ class MeteredConnector:
     validates SQL. The reference agent can only do that through execute_sql
     at 1 coin a query, so each execute() here is charged the same, and one the
     budget can't cover raises BudgetExhausted instead of running. Everything
-    else (schema introspection, qualify, ...) passes through uncharged, as the
-    reference charges its schema once through get_schema.
+    else (schema introspection, qualify, ...) passes through uncharged: the
+    schema is in Auto Ontology's semantic layer.
 
     *on_query* is told about every query, charged or refused, so the session
     can record it in its trajectory. *phase* says which a-Interact phase is
@@ -141,14 +201,16 @@ class MeteredConnector:
             f"{TOOL_COSTS['submit_sql']:g}, plus 1 for each query run to check "
             "the SQL, and a wrong submission is charged in full."
         )
-        if self._phase() == 1:
-            return (
-                f"BUDGET: {left:g} coins left. {prices} If this answer is "
-                "accepted, a follow-up question comes next and is paid from "
-                f"what is left, so submit with at least {PHASE2_RESERVE:g} "
-                "coins unspent when you can."
-            )
-        return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
+        if self._phase() != 1:
+            return f"BUDGET: {left:g} coins left for this follow-up. {prices}"
+        if not self.reserve:
+            return f"BUDGET: {left:g} coins left. {prices}"
+        return (
+            f"BUDGET: {left:g} coins left. {prices} If this answer is "
+            "accepted, a follow-up question comes next and is paid from "
+            f"what is left, so submit with at least {PHASE2_RESERVE:g} "
+            "coins unspent when you can."
+        )
 
     def can_run_queries(self) -> bool:
         """Whether the next query would be charged rather than refused."""

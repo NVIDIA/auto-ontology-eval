@@ -1,4 +1,8 @@
-from auto_ontology_eval.bird_interact.budget import Budget, MeteredConnector
+from auto_ontology_eval.bird_interact.budget import (
+    PHASE1_QUERY_FLOOR,
+    Budget,
+    MeteredConnector,
+)
 
 
 class _Base:
@@ -6,21 +10,40 @@ class _Base:
         return [(1,)]
 
 
-def _connector(left: float, phase: int = 1) -> tuple[MeteredConnector, Budget]:
+def _connector(
+    left: float, phase: int = 1, reserve: float = 0.0
+) -> tuple[MeteredConnector, Budget]:
     budget = Budget.start(left)
     return MeteredConnector(
-        _Base(), budget, lambda sql, charged: None, phase=lambda: phase
+        _Base(),
+        budget,
+        lambda sql, charged: None,
+        reserve=reserve,
+        phase=lambda: phase,
     ), budget
 
 
 def test_phase1_status_shows_the_balance_and_asks_to_keep_a_phase2_reserve():
-    connector, _ = _connector(12.0)
+    connector, _ = _connector(12.0, reserve=PHASE1_QUERY_FLOOR)
 
     status = connector.cost_status()
 
     assert status.startswith("BUDGET: 12 coins left.")
     assert "run_sql costs 1 coin" in status
     assert "at least 6 coins unspent" in status
+
+
+def test_phase1_status_stops_asking_for_a_reserve_once_the_floor_is_lifted():
+    connector, _ = _connector(4.0, reserve=PHASE1_QUERY_FLOOR)
+    assert not connector.can_run_queries()
+
+    connector.reserve = 0.0
+
+    status = connector.cost_status()
+    assert connector.can_run_queries()
+    assert status.startswith("BUDGET: 4 coins left.")
+    assert "follow-up" not in status
+    assert "unspent" not in status
 
 
 def test_status_follows_the_balance_as_queries_are_charged():
@@ -52,3 +75,36 @@ def test_queries_stop_being_runnable_when_the_last_coin_is_spent():
     assert connector.can_run_queries()
     connector.execute("SELECT 1")
     assert not connector.can_run_queries()
+
+
+def test_an_ask_is_affordable_only_while_it_leaves_a_submission():
+    budget = Budget.start(5.0)
+
+    assert budget.can_afford("ask_user", keep=3.0)
+    budget.charge("ask_user")
+    assert not budget.can_afford("ask_user", keep=3.0)
+    assert budget.can_afford("submit_sql")
+
+
+def test_status_line_names_every_price_and_the_phase2_reserve():
+    status = Budget.start(11.0).status_line(phase=1)
+
+    assert status.startswith("BUDGET: 11 coins left.")
+    assert "ask_user 2 coins, submit 3" in status
+    assert "retrieve is free" in status
+    assert "ask while one still leaves 6 coins, enough for two submits" in status
+    assert "keep 6 for it" in status
+
+
+def test_status_line_in_phase2_drops_the_reserve():
+    status = Budget.start(4.0).status_line(phase=2)
+
+    assert status.startswith("BUDGET: 4 coins left for this follow-up.")
+    assert "keep" not in status
+
+
+def test_status_line_once_spent():
+    budget = Budget.start(3.0)
+    budget.charge("submit_sql")
+
+    assert budget.status_line().startswith("BUDGET: spent.")

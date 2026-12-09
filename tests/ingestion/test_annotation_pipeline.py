@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 import sys
@@ -43,6 +44,31 @@ class AnnotationPipelineTest(unittest.TestCase):
         compile_semantic.assert_called_once_with("wideworldimporters")
         apply_descriptions.assert_called_once_with("wideworldimporters", None)
 
+    def test_semantic_compile_can_skip_sample_values(self) -> None:
+        semantic, compile_semantic = self._semantic_module()
+        events: list[object] = []
+        compile_semantic.side_effect = lambda db: events.append(("compile", db))
+
+        @contextlib.contextmanager
+        def flags_off(keys):
+            events.append(("off", keys))
+            yield
+            events.append("restored")
+
+        with (
+            patch.object(semantic, "apply_saved_descriptions"),
+            patch.object(semantic, "flags_stored_off", flags_off),
+        ):
+            semantic.run_semantic(
+                "alien", benchmark_name="bird_interact", probe_sample_values=False
+            )
+        self.assertEqual(
+            events,
+            [("off", semantic.SAMPLE_VALUE_FLAGS), ("compile", "alien"), "restored"],
+        )
+        self.assertIn("columns_sample_values_enabled", semantic.SAMPLE_VALUE_FLAGS)
+        self.assertIn("distinct_value_probing_enabled", semantic.SAMPLE_VALUE_FLAGS)
+
     def test_main_passes_benchmark_name_to_each_ingest(self) -> None:
         ingest = types.ModuleType("auto_ontology_eval.ingestion.ingest")
         ingest.run_ingest = MagicMock()
@@ -78,6 +104,11 @@ class AnnotationPipelineTest(unittest.TestCase):
             self.assertIs(call.kwargs["reset"], False)
 
     def test_main_separates_database_from_benchmark_for_one_connection(self) -> None:
+        for probe in (True, False):
+            with self.subTest(probe_sample_values=probe):
+                self._check_stage_semantic(probe)
+
+    def _check_stage_semantic(self, probe: bool) -> None:
         ingest = types.ModuleType("auto_ontology_eval.ingestion.ingest")
         ingest.database_name_for = MagicMock(return_value="california_schools")
         semantic = types.ModuleType("auto_ontology_eval.ingestion.semantic")
@@ -93,10 +124,32 @@ class AnnotationPipelineTest(unittest.TestCase):
                 },
             ),
         ):
-            main.stage_semantic("bird")
+            main.stage_semantic("bird", probe_sample_values=probe)
 
         ingest.database_name_for.assert_called_once_with(connection_string)
-        semantic.run_semantic.assert_called_once_with("california_schools", "bird")
+        semantic.run_semantic.assert_called_once_with(
+            "california_schools", "bird", probe_sample_values=probe
+        )
+
+    def test_main_skips_sample_values_only_for_bird_interact(self) -> None:
+        expected = {"bird": True, "bird_interact": False, "bird_interact_full": False}
+        for database_name, probe in expected.items():
+            with (
+                self.subTest(database_name=database_name),
+                patch.object(main, "stage_semantic") as stage_semantic,
+            ):
+                main.main(
+                    [
+                        "--database-name",
+                        database_name,
+                        "--skip-migrate",
+                        "--skip-ingest",
+                        "--skip-eval",
+                    ]
+                )
+                stage_semantic.assert_called_once_with(
+                    database_name, probe_sample_values=probe
+                )
 
 
 if __name__ == "__main__":

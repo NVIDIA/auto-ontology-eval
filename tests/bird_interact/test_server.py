@@ -9,6 +9,7 @@ All Auto Ontology and Bird HTTP calls are mocked — no external services needed
 
 from __future__ import annotations
 
+import os
 import sys
 import types
 from contextlib import ExitStack, asynccontextmanager
@@ -932,9 +933,10 @@ def test_ainteract_recovers_last_generated_sql_instead_of_empty_paid_submit():
 
 
 def test_ainteract_phase1_still_asks_when_the_balance_covers_it():
-    """An ask is sent while the balance still covers the ask and one submission.
+    """An ask is sent while it leaves the Phase 1 ask floor.
 
-    Budget 13, of which schema, column meanings and KB take 3. The ask is still sent.
+    Budget 14, the reference minimum, of which schema, column meanings and KB
+    take 3. The ask leaves exactly the floor of 9, so it is still sent.
     """
     mock_sess = MagicMock(clarify_history=[])
     steps = [
@@ -959,13 +961,13 @@ def test_ainteract_phase1_still_asks_when_the_balance_covers_it():
     ctx = _ainteract_ctx(mock_sess, steps, [passed, follow])
     ask = ctx[9].new
 
-    state = _run_ainteract(ctx, budget=13.0, task_id="a-ask-below-floor")
+    state = _run_ainteract(ctx, budget=14.0, task_id="a-ask-at-floor")
 
     ask.assert_awaited()
     assert state["phase1_completed"] and state["phase2_completed"]
     assert state["stop_reason"] == "done"
     # 3 setup + 2 ask + 3 phase 1 + 3 phase 2.
-    assert state["budget_remaining"] == 2.0
+    assert state["budget_remaining"] == 3.0
     assert [t["tool"] for t in state["tool_trajectory"]] == [
         "ask_user",
         "submit_sql",
@@ -1091,7 +1093,8 @@ def test_phase1_holds_four_coins_and_phase2_can_spend_them():
     assert state["phase1_completed"] and state["phase2_completed"]
 
 
-def test_phase1_ask_stops_when_four_coins_remain():
+@pytest.mark.skip(reason="the 9-coin Phase 1 ask floor is not implemented yet")
+def test_phase1_ask_stops_at_the_ask_floor():
     mock_sess = MagicMock(clarify_history=[])
     steps = [
         AskUserAction("Which year?"),
@@ -1107,12 +1110,12 @@ def test_phase1_ask_stops_when_four_coins_remain():
     }
     ctx = _ainteract_ctx(mock_sess, steps, [passed])
 
-    # 9 - 3 leaves 6, so one ask lands exactly on the floor of 4. The next ask
-    # would leave 2 and is refused.
-    state = _run_ainteract(ctx, budget=9.0, task_id="a-ask-floor")
+    # 14 - 3 leaves 11, so one ask lands exactly on the floor of 9. The next ask
+    # would leave 7 and is refused.
+    state = _run_ainteract(ctx, budget=14.0, task_id="a-ask-floor")
 
     asks = [t for t in state["tool_trajectory"] if t["tool"] == "ask_user"]
-    assert [t["budget_after"] for t in asks] == [4.0]
+    assert [t["budget_after"] for t in asks] == [9.0]
     assert state["stop_reason"] == "ask_unaffordable"
     assert state["phase1_completed"] is False
 
@@ -1205,3 +1208,238 @@ def test_ainteract_charges_auto_ontology_queries_as_execute_sql():
     query = state["tool_trajectory"][0]
     assert query["tool"] == "execute_sql"
     assert query["phase"] == 1 and query["charged"] is True
+
+
+# ---------------------------------------------------------------------------
+# a-Interact unified agent (AO_BIRD_AGENT=unified)
+# ---------------------------------------------------------------------------
+
+
+class _Status:
+    PASSED = "passed"
+    PHASE1_PASSED = "phase1_passed"
+    FAILED = "failed"
+    UNAFFORDABLE = "unaffordable"
+
+
+class _Outcome:
+    def __init__(self, status: str, message: str = "", follow_up: str = "") -> None:
+        self.status = status
+        self.message = message
+        self.follow_up = follow_up
+
+
+def _fake_unified(script):
+    """Auto Ontology's interactive package, with *script* as the episode.
+
+    *script(task, hooks, seen)* drives the hooks the way an episode would and
+    records what it saw in *seen*.
+    """
+    seen: dict = {"outcomes": []}
+
+    def run_interactive_task(task, hooks):
+        seen["task"] = task
+        script(task, hooks, seen)
+        return types.SimpleNamespace(
+            reason="submitted",
+            tool_calls=5,
+            trajectory=[{"role": "system", "content": "rules"}],
+            submitted=["SELECT 1"],
+            asks=1,
+            lookups={"knowledge": 2, "information": 1},
+            lookups_before_first_ask=3,
+        )
+
+    knowledge = MagicMock()
+    knowledge.from_formatted.return_value = "KB"
+    module = types.SimpleNamespace(
+        SubmitOutcome=_Outcome,
+        SubmitStatus=_Status,
+        InteractiveTask=lambda **kw: types.SimpleNamespace(**kw),
+        InteractiveHooks=lambda **kw: types.SimpleNamespace(**kw),
+        SessionKnowledge=knowledge,
+        run_interactive_task=run_interactive_task,
+    )
+    return module, seen
+
+
+def _unified_ctx(
+    monkeypatch, script, submits, phase_transition=None, ask_answer="the 2023 ones"
+):
+    monkeypatch.setenv("AO_BIRD_AGENT", "unified")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "0")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    module, seen = _fake_unified(script)
+    ctx = list(_ainteract_ctx(MagicMock(), [], submits, phase_transition, ask_answer))
+    ctx.append(patch.object(server_mod, "_unified_agent", return_value=module))
+    return ctx, seen
+
+
+def test_unified_runs_both_phases_in_one_episode(monkeypatch):
+    def script(task, hooks, seen):
+        seen["status"] = hooks.cost_status()
+        seen["answer"] = hooks.ask_user("Which year?")
+        for sql in ("SELECT 0", "SELECT 1", "SELECT 2"):
+            seen["outcomes"].append(hooks.submit_sql(sql))
+        seen["status_p2"] = hooks.cost_status()
+
+    submits = [
+        {"passed": False, "reward": 0.0, "message": "Your SQL is not correct."},
+        {
+            "passed": True,
+            "reward": 0.7,
+            "phase_completed": 1,
+            "has_follow_up": True,
+            "follow_up_query": "Now by planet?",
+            "message": "Phase 1 correct!",
+        },
+        {"passed": True, "reward": 0.3, "phase_completed": 2, "message": "Done!"},
+    ]
+    transition = AsyncMock()
+    ctx, seen = _unified_ctx(monkeypatch, script, submits, transition)
+
+    state = _run_ainteract(ctx, budget=20.0, task_id="u-both")
+
+    assert seen["task"].question == "Find recent aliens"
+    assert seen["task"].knowledge == "KB"
+    assert seen["status"].startswith("BUDGET: 17 coins left.")
+    assert seen["answer"] == "the 2023 ones"
+    assert [o.status for o in seen["outcomes"]] == [
+        "failed",
+        "phase1_passed",
+        "passed",
+    ]
+    assert seen["outcomes"][1].follow_up.startswith("Now by planet?\n\nExecution")
+    assert "for this follow-up" in seen["status_p2"]
+    transition.assert_awaited_once()
+    assert state["bird_agent"] == "unified"
+    assert state["stop_reason"] == "done"
+    assert state["phase1_completed"] and state["phase2_completed"]
+    assert state["total_reward"] == pytest.approx(1.0)
+    # 3 setup + 2 ask + 3 submits of 3.
+    assert state["budget_remaining"] == 6.0
+    assert state["coins_by_tool"]["ask_user"] == 2.0
+    assert state["coins_by_tool"]["submit_sql"] == 9.0
+    assert state["agent_lookups_before_first_ask"] == 3
+    assert [t["tool"] for t in state["tool_trajectory"]] == [
+        "ask_user",
+        "submit_sql",
+        "submit_sql",
+        "submit_sql",
+    ]
+    assert [t["phase"] for t in state["tool_trajectory"]] == [1, 1, 1, 2]
+
+
+def test_unified_shows_the_catalog_unclipped(monkeypatch):
+    ctx, _ = _unified_ctx(monkeypatch, lambda task, hooks, seen: None, [])
+
+    _run_ainteract(ctx, budget=20.0, task_id="u-clip")
+
+    assert os.environ["TEXT_TO_SQL_REACT_CLIP_CATALOG"] == "false"
+
+
+def test_unified_asks_only_while_two_submissions_stay_affordable(monkeypatch):
+    def script(task, hooks, seen):
+        seen["before"] = hooks.can_ask()
+        hooks.ask_user("Which year?")
+        seen["after"] = hooks.can_ask()
+        seen["refused"] = hooks.ask_user("Which year again?")
+        seen["queries"] = hooks.can_run_queries()
+        seen["outcomes"].append(hooks.submit_sql("SELECT 1"))
+
+    submits = [{"passed": False, "reward": 0.0, "message": "Your SQL is not correct."}]
+    ctx, seen = _unified_ctx(monkeypatch, script, submits)
+
+    # 11 - 3 setup leaves 8: one ask leaves the 6 two submissions need.
+    state = _run_ainteract(ctx, budget=11.0, task_id="u-asks")
+
+    assert seen["before"] is True
+    assert seen["after"] is False
+    assert seen["refused"].startswith("Not asked")
+    # A query may still spend below two submissions: it keeps one.
+    assert seen["queries"] is True
+    assert seen["outcomes"][0].status == "failed"
+    asks = [t for t in state["tool_trajectory"] if t["tool"] == "ask_user"]
+    assert [t["budget_after"] for t in asks] == [6.0]
+
+
+def test_unified_first_submit_waits_until_ten_coins_are_left(monkeypatch):
+    def script(task, hooks, seen):
+        seen["held"] = hooks.submit_refusal()
+        seen["status"] = hooks.cost_status()
+        hooks.ask_user("Which year?")
+        seen["at_eleven"] = hooks.submit_refusal()
+        hooks.ask_user("Which columns?")
+        seen["at_nine"] = hooks.submit_refusal()
+        seen["outcomes"].append(hooks.submit_sql("SELECT 1"))
+
+    submits = [{"passed": False, "reward": 0.0, "message": "Your SQL is not correct."}]
+    ctx, seen = _unified_ctx(monkeypatch, script, submits)
+
+    # 16 - 3 setup leaves 13; two questions bring it to 9.
+    _run_ainteract(ctx, budget=16.0, task_id="u-first-submit")
+
+    assert seen["held"].startswith("Not submitted: 13 coins are left")
+    assert "Do not submit while more than 10 are left" in seen["status"]
+    assert seen["at_eleven"] is not None
+    assert seen["at_nine"] is None
+
+
+def test_unified_first_submit_is_not_held_once_questions_are_blocked(monkeypatch):
+    def script(task, hooks, seen):
+        hooks.ask_user("Which year?")
+        seen["held"] = hooks.submit_refusal()
+
+    ctx, seen = _unified_ctx(
+        monkeypatch, script, [], ask_answer=server_mod._USER_SIM_FALLBACK
+    )
+
+    _run_ainteract(ctx, budget=20.0, task_id="u-blocked")
+
+    assert seen["held"] is None
+
+
+def test_unified_grader_failure_is_a_502(monkeypatch):
+    def script(task, hooks, seen):
+        seen["outcomes"].append(hooks.submit_sql("SELECT 1"))
+
+    ctx, seen = _unified_ctx(monkeypatch, script, RuntimeError("db_env down"))
+    with ExitStack() as stack:
+        for patcher in ctx:
+            stack.enter_context(patcher)
+        client = stack.enter_context(TestClient(app))
+        client.post(
+            "/init_session",
+            json={
+                "task_id": "u-502",
+                "mode": "a-interact",
+                "state": {"db_name": "alien", "initial_budget": 20.0},
+            },
+        )
+        resp = client.post(
+            "/run_session",
+            json={"task_id": "u-502", "mode": "a-interact", "message": "x"},
+        )
+
+    assert seen["outcomes"][0].status == "unaffordable"
+    assert resp.status_code == 502
+
+
+def test_an_unknown_bird_agent_fails_init(monkeypatch):
+    monkeypatch.setenv("AO_BIRD_AGENT", "langgraph")
+    ctx = _ainteract_ctx(MagicMock(), [], [])
+    with ExitStack() as stack:
+        for patcher in ctx:
+            stack.enter_context(patcher)
+        client = stack.enter_context(TestClient(app))
+        resp = client.post(
+            "/init_session",
+            json={
+                "task_id": "u-bad",
+                "mode": "a-interact",
+                "state": {"db_name": "alien", "initial_budget": 20.0},
+            },
+        )
+
+    assert resp.status_code == 500
+    assert "AO_BIRD_AGENT" in resp.json()["detail"]

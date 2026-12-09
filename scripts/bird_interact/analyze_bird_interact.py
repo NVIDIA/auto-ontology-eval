@@ -636,6 +636,66 @@ def _make_charts(
     print(f"  Charts (diagnostics) → {path2}")
 
 
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def coin_usage_lines(records: list[dict]) -> list[str]:
+    """Bird-coin spending per a-Interact agent: by tool, asks, submits and lookups.
+
+    Empty for c-Interact runs, whose records carry no budget. Lookups are the
+    unified agent's free ``retrieve`` calls for column meanings and knowledge;
+    the coordinator makes none, so its lookup columns read ``-``.
+    """
+    ainteract = [r for r in records if r.get("initial_budget") is not None]
+    if not ainteract:
+        return []
+    lines = ["\n── Bird-Coin Usage (a-Interact) ──────────────────────────────────────"]
+    by_agent: dict[str, list[dict]] = defaultdict(list)
+    for r in ainteract:
+        by_agent[r.get("bird_agent") or "coordinator"].append(r)
+    for agent in sorted(by_agent):
+        group = by_agent[agent]
+        n = len(group)
+        p1 = sum(1 for r in group if r.get("phase1_passed"))
+        coins: dict[str, list[float]] = defaultdict(list)
+        for r in group:
+            for tool, spent in (r.get("coins_by_tool") or {}).items():
+                coins[tool].append(spent)
+        lookup_records = [
+            r for r in group if r.get("lookups_before_first_ask") is not None
+        ]
+        lines.append(
+            f"  {agent:<12} n={n:>3}  p1={_pct(p1, n):>6}  "
+            f"avg reward={_mean([r.get('total_reward') or 0.0 for r in group]):.3f}  "
+            f"avg coins used={_mean([r.get('budget_used') or 0.0 for r in group]):.1f}"
+            f"/{_mean([r.get('initial_budget') or 0.0 for r in group]):.1f}"
+        )
+        lines.append(
+            f"    per task: asks={_mean([r.get('asks') or 0 for r in group]):.2f}  "
+            f"submits={_mean([(r.get('phase1_submits') or 0) + (r.get('phase2_submits') or 0) for r in group]):.2f}  "
+            f"queries={_mean([r.get('queries') or 0 for r in group]):.2f}"
+        )
+        if coins:
+            spent = "  ".join(
+                f"{tool}={sum(values) / n:.2f}"
+                for tool, values in sorted(coins.items())
+            )
+            lines.append(f"    coins by tool: {spent}")
+        if lookup_records:
+            lookups = [sum((r.get("lookups") or {}).values()) for r in lookup_records]
+            before = [r["lookups_before_first_ask"] for r in lookup_records]
+            asked = [r for r in lookup_records if r.get("asks")]
+            lines.append(
+                f"    lookups: {_mean(lookups):.2f}/task, "
+                f"{_mean(before):.2f} before the first ask  "
+                f"(tasks that asked: {len(asked)}/{len(lookup_records)})"
+            )
+        else:
+            lines.append("    lookups: -")
+    return lines
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Analyze overnight BIRD-Interact run results"
@@ -844,6 +904,9 @@ def main() -> None:
         print(f"  {score:.1f}  →  {cnt:>3} tasks  ({_pct(cnt, n_valid):>6})")
     if score_buckets["other"] > 0:
         print(f"  other → {score_buckets['other']} tasks (unexpected score values)")
+
+    for line in coin_usage_lines(ok):
+        print(line)
 
     # ── 2. Pass rate by difficulty ────────────────────────────────────────────
     if dataset:

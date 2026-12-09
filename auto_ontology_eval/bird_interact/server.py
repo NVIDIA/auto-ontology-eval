@@ -45,8 +45,10 @@ from auto_ontology.retrieval.interactive import (  # noqa: E402
 )
 from . import bird_interact_http as bird_http  # noqa: E402
 from .budget import (  # noqa: E402
+    ASK_KEEP,
     MAX_AGENT_STEPS,
     PHASE1_QUERY_FLOOR,
+    TOOL_COSTS,
     Budget,
     MeteredConnector,
     install_budget_refusal_submits_current_sql,
@@ -173,6 +175,35 @@ def _with_follow_up_guidance(question: str) -> str:
 
 _MAX_KG_CHILDREN = 5
 
+# Which agent answers an a-Interact task: the step-by-step coordinator, or one
+# budget-aware Auto Ontology episode for the whole task. c-Interact always runs
+# the coordinator.
+_BIRD_AGENTS = ("coordinator", "unified")
+
+# The user simulator's reply when it has nothing to parse, a failed call included.
+_USER_SIM_FALLBACK = "I'm not sure I understand your question."
+
+
+def _bird_agent() -> str:
+    agent = os.environ.get("AO_BIRD_AGENT", "").strip().lower() or "coordinator"
+    if agent not in _BIRD_AGENTS:
+        raise ValueError(
+            f"AO_BIRD_AGENT={agent!r}; expected one of {', '.join(_BIRD_AGENTS)}"
+        )
+    return agent
+
+
+def _unified_agent() -> Any:
+    """Auto Ontology's interactive package, for the names the unified agent needs.
+
+    Imported on first use so the coordinator keeps running against an Auto
+    Ontology pin that predates ``run_interactive_task``.
+    """
+    import auto_ontology.retrieval.interactive as interactive
+
+    return interactive
+
+
 # Slack allowed on top of a task's max_turn before /run_session stops looping.
 # Wide enough that only a genuinely stuck coordinator trips it.
 _TURN_CAP_MARGIN = 5
@@ -195,6 +226,7 @@ _ADK_DIR = Path(
 )
 
 _kb_children_cache: dict[str, dict[int, list[int]]] = {}
+
 
 # db_name arrives in the /init_session request body and is interpolated into a
 # filesystem path below, so it is constrained to the shape BIRD-Interact
@@ -477,7 +509,7 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
             logger.info("  └─ user answer: %s", answer)
             # user_simulator/server.py returns this exact string when the
             # response generator has nothing to parse, including a failed call.
-            if answer.strip() == "I'm not sure I understand your question.":
+            if answer.strip() == _USER_SIM_FALLBACK:
                 sess.clarify_blocked = True
                 logger.warning(
                     "[turn %d] user simulator returned its failure fallback; "
@@ -591,6 +623,10 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
         else:
             turn_type = TurnType.DEBUG
             debug_error = _exec_error(msg)
+            # Phase 2 pays nothing unless phase 1 passes, so a failed phase-1
+            # submission frees the held coins for the retry.
+            for conn in sess.query_connectors:
+                conn.reserve = 0.0
 
         if budget.exhausted:
             stop_reason = "budget_exhausted"
@@ -598,9 +634,39 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
 
     if sess.phase not in phase_secs:
         phase_secs[sess.phase] = time.time() - t_phase
+    return _ainteract_response(sess, req, stop_reason, phase_secs, t_start)
+
+
+def _coins_by_tool(sess: AdapterSession) -> dict[str, float]:
+    """Coins each tool spent, from the trajectory; the 3 bought up front included."""
+    coins = {
+        tool: TOOL_COSTS[tool]
+        for tool in (
+            "get_schema",
+            "get_all_column_meanings",
+            "get_all_knowledge_definitions",
+        )
+    }
+    for entry in sess.tool_trajectory:
+        tool = entry.get("tool")
+        if tool in TOOL_COSTS and entry.get("charged", True):
+            coins[tool] = coins.get(tool, 0.0) + TOOL_COSTS[tool]
+    return coins
+
+
+def _ainteract_response(
+    sess: AdapterSession,
+    req: RunSessionRequest,
+    stop_reason: str,
+    phase_secs: dict[int, float],
+    t_start: float,
+) -> dict:
+    budget = sess.budget
+    assert budget is not None
     logger.info(
-        "[done] %s | P1=%s P2=%s reward=%.2f budget=%.1f/%.1f stop=%s (%.1fs)",
+        "[done] %s | %s P1=%s P2=%s reward=%.2f budget=%.1f/%.1f stop=%s (%.1fs)",
         req.task_id,
+        sess.agent,
         sess.phase1_completed,
         sess.phase2_completed,
         sess.total_reward,
@@ -625,6 +691,9 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
         "adk_events": [],
         "timing_phase1_secs": phase_secs.get(1),
         "timing_phase2_secs": phase_secs.get(2),
+        "bird_agent": sess.agent,
+        "coins_by_tool": _coins_by_tool(sess),
+        **sess.agent_stats,
         **_entity_fields(sess),
     }
     return {
@@ -637,6 +706,194 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
     }
 
 
+async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> dict:
+    """Run a whole a-Interact task as one budget-aware Auto Ontology episode.
+
+    The episode decides what to look up, whether to ask, and when to submit,
+    reading the balance after every tool call. This adapter only charges the
+    reference prices, relays asks and submissions to the ADK services, and runs
+    the phase transition when phase 1 passes. The episode runs in a worker
+    thread; its hooks call back into this event loop for the ADK's HTTP calls.
+    """
+    if sess._seen_first_run_session:
+        raise HTTPException(
+            status_code=400,
+            detail=f"a-Interact task_id={req.task_id!r} already ran — "
+            "it takes a single run_session call.",
+        )
+    sess._seen_first_run_session = True
+    budget = sess.budget
+    assert budget is not None
+    interactive = _unified_agent()
+    outcome_for = interactive.SubmitOutcome
+    status = interactive.SubmitStatus
+    loop = asyncio.get_running_loop()
+    question = sess.bird_state.get("user_query") or _extract_initial_question(
+        req.message
+    )
+    sess.phase = 1
+    phase_secs: dict[int, float] = {}
+    t_start = time.time()
+    clock = {"phase": t_start}
+    stop: dict[str, Any] = {"reason": None, "error": None}
+
+    def call(coro: Any) -> Any:
+        return asyncio.run_coroutine_threadsafe(coro, loop).result()
+
+    def end_phase() -> None:
+        phase_secs[sess.phase] = time.time() - clock["phase"]
+        clock["phase"] = time.time()
+
+    def ask_user(question_text: str) -> str:
+        if not budget.charge("ask_user", reserve=ASK_KEEP):
+            return "Not asked: the budget cannot pay for it and still submit twice."
+        try:
+            answer = call(bird_http.ask_user(req.task_id, question_text))
+        except Exception as e:  # noqa: BLE001 — the episode answers without it
+            logger.error("ask_user failed: %r", e)
+            sess.clarify_blocked = True
+            answer = _USER_SIM_FALLBACK
+        if answer.strip() == _USER_SIM_FALLBACK:
+            sess.clarify_blocked = True
+        logger.info(
+            "[P%d | budget %.1f] ASK: %s\n  └─ %s",
+            sess.phase,
+            budget.remaining,
+            question_text,
+            answer,
+        )
+        sess.dialogue_history.append({"role": "agent", "content": question_text})
+        sess.dialogue_history.append({"role": "user", "content": answer})
+        sess.tool_trajectory.append(
+            {
+                "tool": "ask_user",
+                "phase": sess.phase,
+                "input": {"question": question_text},
+                "output": {"answer": answer},
+                "budget_after": budget.remaining,
+            }
+        )
+        return answer
+
+    def submit_sql(sql: str) -> Any:
+        if budget.exhausted:
+            stop["reason"] = "budget_exhausted"
+            return outcome_for(status.UNAFFORDABLE, "No coins left to submit.")
+        budget.charge("submit_sql")
+        try:
+            result = call(bird_http.submit_sql(req.task_id, sql))
+        except Exception as e:  # noqa: BLE001 — re-raised once the episode ends
+            logger.error("submit_sql failed: %s", e)
+            stop["error"] = f"submit_sql error: {e}"
+            return outcome_for(status.UNAFFORDABLE, "The grader is unavailable.")
+        msg = result.get("message", "")
+        logger.info(
+            "[P%d | budget %.1f] SUBMIT:\n%s\n  └─ %s",
+            sess.phase,
+            budget.remaining,
+            sql,
+            msg,
+        )
+        try:
+            _raise_on_p1snap_collision(0, msg)
+        except HTTPException as e:
+            stop["error"] = e.detail
+            return outcome_for(status.UNAFFORDABLE, "The grader failed.")
+        sess._last_submit_raw = msg
+        sess.total_reward += float(result.get("reward") or 0.0)
+        sess.tool_trajectory.append(
+            {
+                "tool": "submit_sql",
+                "phase": sess.phase,
+                "input": {"sql": sql},
+                "output": result,
+                "budget_after": budget.remaining,
+            }
+        )
+        phase_completed = result.get("phase_completed")
+        if phase_completed == 2 or (
+            phase_completed == 1 and not result.get("has_follow_up")
+        ):
+            end_phase()
+            sess.phase1_completed = True
+            sess.phase2_completed = phase_completed == 2
+            sess.task_done = True
+            stop["reason"] = "done"
+            return outcome_for(status.PASSED, msg)
+        if phase_completed == 1:
+            end_phase()
+            sess.phase1_completed = True
+            try:
+                call(bird_http.phase_transition(req.task_id))
+            except Exception as e:  # noqa: BLE001 — re-raised once the episode ends
+                stop["error"] = f"phase_transition error: {e}"
+                return outcome_for(status.UNAFFORDABLE, "The follow-up is unavailable.")
+            sess.phase = 2
+            if budget.exhausted:
+                stop["reason"] = "budget_exhausted"
+                return outcome_for(status.UNAFFORDABLE, msg)
+            follow_up = _with_follow_up_guidance(result.get("follow_up_query", ""))
+            return outcome_for(status.PHASE1_PASSED, msg, follow_up)
+        if budget.exhausted:
+            stop["reason"] = "budget_exhausted"
+            return outcome_for(status.UNAFFORDABLE, msg)
+        return outcome_for(status.FAILED, msg or "Your SQL is not correct.")
+
+    task = interactive.InteractiveTask(
+        task_id=req.task_id,
+        db_name=sess.db_name,
+        question=question,
+        connectors=list(sess.query_connectors),
+        knowledge=sess.knowledge,
+        max_tool_calls=MAX_AGENT_STEPS,
+    )
+
+    def can_ask() -> bool:
+        return not sess.clarify_blocked and budget.can_afford("ask_user", keep=ASK_KEEP)
+
+    def first_submit_held() -> bool:
+        """Whether this phase's first submission still waits for a question."""
+        submitted = any(
+            t["tool"] == "submit_sql" and t["phase"] == sess.phase
+            for t in sess.tool_trajectory
+        )
+        return not submitted and can_ask()
+
+    hooks = interactive.InteractiveHooks(
+        ask_user=ask_user,
+        submit_sql=submit_sql,
+        cost_status=lambda: budget.status_line(sess.phase, first_submit_held()),
+        can_ask=can_ask,
+        can_run_queries=lambda: budget.can_afford(
+            "execute_sql", keep=TOOL_COSTS["submit_sql"]
+        ),
+        submit_refusal=lambda: (
+            budget.first_submit_refusal() if first_submit_held() else None
+        ),
+    )
+    logger.info(
+        "[unified] %s | budget %.1f | %s", req.task_id, budget.remaining, question
+    )
+    result = await asyncio.to_thread(interactive.run_interactive_task, task, hooks)
+    if stop["error"]:
+        raise HTTPException(status_code=502, detail=stop["error"])
+    if sess.phase not in phase_secs:
+        end_phase()
+    stop_reason = stop["reason"] or (
+        "budget_exhausted" if budget.exhausted else f"agent_{result.reason}"
+    )
+    sess.agent_stats = {
+        "agent_end_reason": result.reason,
+        "agent_tool_calls": result.tool_calls,
+        "agent_asks": result.asks,
+        "agent_lookups": result.lookups,
+        "agent_lookups_before_first_ask": result.lookups_before_first_ask,
+        "agent_submitted": result.submitted,
+        "agent_trajectory": result.trajectory,
+    }
+    return _ainteract_response(sess, req, stop_reason, phase_secs, t_start)
+
+
 @app.get("/health")
 async def health():
     return {"status": "healthy", "service": "system_agent", "adk_available": True}
@@ -646,7 +903,12 @@ async def health():
 async def init_session(req: InitSessionRequest):
     db_name = req.state.get("db_name", "")
     budget: Budget | None = None
+    agent = "coordinator"
     if req.mode == "a-interact":
+        try:
+            agent = _bird_agent()
+        except ValueError as e:
+            raise HTTPException(status_code=500, detail=str(e))
         # a-Interact hands the agent no schema or KB — only a bird-coin
         # budget. Buy both up front, at the reference tool prices, so Auto
         # Ontology starts from the same context c-Interact gives it for free.
@@ -682,6 +944,8 @@ async def init_session(req: InitSessionRequest):
         bird_state=req.state,
         max_turn=max_turn,
         budget=budget,
+        agent=agent,
+        db_name=db_name,
     )
     if budget is not None:
         connectors = [
@@ -689,12 +953,39 @@ async def init_session(req: InitSessionRequest):
                 c,
                 budget,
                 partial(_record_query, sess),
-                reserve=PHASE1_QUERY_FLOOR,
+                # The unified agent budgets its own queries from the status
+                # line, so it gets no phase-1 floor.
+                reserve=0.0 if agent == "unified" else PHASE1_QUERY_FLOOR,
                 phase=lambda: sess.phase,
             )
             for c in connectors
         ]
         sess.query_connectors = connectors
+
+    if agent == "unified":
+        # Its prompt says retrieve is free; the row counts beside similar
+        # tables would be charged as queries.
+        os.environ.setdefault("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "0")
+        # A clipped column meaning (e.g. a JSONB field list) can leave the
+        # model asking the user, at 2 coins, what the catalog already says.
+        os.environ["TEXT_TO_SQL_REACT_CLIP_CATALOG"] = "false"
+        sess.knowledge = _unified_agent().SessionKnowledge.from_formatted(
+            external_kb, external_kb_children_map
+        )
+        put_session(sess)
+        logger.info(
+            "[session] %s | init unified db=%s budget=%.1f/%.1f",
+            req.task_id,
+            db_name,
+            budget.remaining if budget else 0.0,
+            budget.initial if budget else 0.0,
+        )
+        return {
+            "task_id": req.task_id,
+            "mode": req.mode,
+            "session_id": session_id,
+            "adk_available": True,
+        }
 
     sess.auto_ontology_session = auto_ontology_create_session(
         session_id=session_id,
@@ -712,6 +1003,8 @@ async def init_session(req: InitSessionRequest):
         # BIRD-Interact answers are graded by a result checker, so enable cast
         # rewriting / numeric type flip on the debug attempt.
         numeric_type_alignment=True,
+        # The checker compares result columns, so extra or reordered columns fail.
+        shorten_answer=True,
     )
     put_session(sess)
     if budget is not None:
@@ -745,6 +1038,8 @@ async def run_session(req: RunSessionRequest):
             detail=f"No session for task_id={req.task_id!r}. Call /init_session first.",
         )
 
+    if sess.budget is not None and sess.agent == "unified":
+        return await _run_unified_session(sess, req)
     if sess.budget is not None:
         return await _run_ainteract_session(sess, req)
 
