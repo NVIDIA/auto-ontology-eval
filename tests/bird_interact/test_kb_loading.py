@@ -142,3 +142,42 @@ def test_seeding_warns_when_the_adk_dir_is_overridden(
         str(elsewhere) in r.getMessage() and r.levelname == "WARNING"
         for r in caplog.records
     )
+
+
+@pytest.fixture
+def adk_dir(tmp_path, monkeypatch):
+    """An ADK directory holding a lite dataset with two databases: toy_db
+    (one parent, two links) and flat_db (a KB file with no links)."""
+    adk = tmp_path / "BIRD-Interact-ADK"
+    _write_kb(adk / "bird-interact-lite", "toy_db", KB_ROWS)
+    _write_kb(adk / "bird-interact-lite", "flat_db", [{"id": 0, "knowledge": "x"}])
+    monkeypatch.setattr(server_mod, "_ADK_DIR", adk)
+    return adk
+
+
+def test_kb_file_added_later_is_picked_up(adk_dir):
+    assert server_mod._load_kb_children("late_db") == {}
+
+    _write_kb(adk_dir / "bird-interact-lite", "late_db", KB_ROWS)
+
+    assert server_mod._load_kb_children("late_db") == {0: [1, 2]}
+
+
+def test_unreadable_kb_file_is_read_again_once_fixed(adk_dir):
+    kb_path = adk_dir / "bird-interact-lite" / "toy_db" / "toy_db_kb.jsonl"
+    kb_path.write_text("{not json\n")
+    assert server_mod._load_kb_children("toy_db") == {}
+
+    _write_kb(adk_dir / "bird-interact-lite", "toy_db", KB_ROWS)
+
+    assert server_mod._load_kb_children("toy_db") == {0: [1, 2]}
+
+
+def test_a_kb_file_read_in_full_is_still_cached(adk_dir):
+    """Unchanged behaviour, kept as a guard: a complete read is reused."""
+    assert server_mod._load_kb_children("toy_db") == {0: [1, 2]}
+
+    _write_kb(adk_dir / "bird-interact-lite", "toy_db", [{"id": 9}])
+
+    assert server_mod._load_kb_children("toy_db") == {0: [1, 2]}
+    assert "toy_db" in server_mod._kb_children_cache
