@@ -67,6 +67,8 @@ task JSONL from HuggingFace (`birdsql/bird-interact-<variant>`), and builds
 `datasets/bird_interact[_full]/` (public JSONL, combined JSONL, `manifest.json`,
 `gt/` placeholder, and a `<db>/metadata.json` per database built from the
 upstream column meanings — see [Column meanings](#column-meanings)).
+It also links `BIRD-Interact-ADK/bird-interact-<variant>` to the snapshot: the
+ADK's `db_environment` and the adapter's KB loader read the dataset there.
 `--dataset` is required, no default. Use `--force` to
 re-download.
 

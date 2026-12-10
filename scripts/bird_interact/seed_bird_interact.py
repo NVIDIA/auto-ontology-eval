@@ -15,6 +15,8 @@ Layout after running this script (example: --dataset lite)::
 
     third_party/BIRD-Interact/
         BIRD-Interact-ADK/      ← orchestrator, user_simulator, db_environment
+            bird-interact-lite  → ../bird-interact-lite (where the ADK and the
+                                  adapter read the dataset)
         env/                    ← Docker Compose for PostgreSQL task DBs
         bird-interact-lite/     ← HF dataset snapshot (task JSONL, per-DB KB)
 
@@ -48,6 +50,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -240,6 +243,62 @@ def _bootstrap_dataset(variant: str, *, force: bool = False) -> None:
 
     if not any(dest.glob("*")):
         raise SystemExit(f"HF dataset download produced no files at {dest}")
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except (OSError, RuntimeError):  # a symlink loop, for example
+        return False
+
+
+def _link_dataset_into_adk(variant: str) -> None:
+    """Make the dataset visible inside the ADK checkout.
+
+    The ADK's db_environment (``data_dir`` in its shared/config.py) and the
+    adapter's KB loader (``_load_kb_children`` in
+    auto_ontology_eval/bird_interact/server.py) both read
+    ``BIRD-Interact-ADK/bird-interact-<variant>/``, but the snapshot is
+    downloaded next to the ADK, not inside it. A relative symlink lets them
+    read the same copy. Anything already at that path is left alone.
+
+    Only this script's own checkout is linked. If BIRD_INTERACT_ADK_DIR points
+    at another ADK checkout, the dataset must be placed there by hand.
+    """
+    override = os.environ.get("BIRD_INTERACT_ADK_DIR")
+    if override and not _same_path(Path(override), _adk_root()):
+        logger.warning(
+            "BIRD_INTERACT_ADK_DIR is %s, but this seed links the dataset into %s "
+            "only. The ADK services and the adapter read "
+            "<their ADK dir>/bird-interact-%s/.",
+            override,
+            _adk_root(),
+            variant,
+        )
+    link = _adk_root() / f"bird-interact-{variant}"
+    if link.is_symlink() or link.exists():
+        if not _same_path(link, _data_root(variant)):
+            logger.warning(
+                "%s already exists and is not a link to %s; leaving it. The ADK "
+                "services and the adapter read %s.",
+                link,
+                _data_root(variant),
+                link,
+            )
+        return
+    try:
+        link.symlink_to(Path("..") / _data_root(variant).name, target_is_directory=True)
+    except OSError as e:
+        logger.warning(
+            "Could not link %s to %s (%s). Link or copy it by hand: the ADK "
+            "services and the adapter read %s.",
+            link,
+            _data_root(variant),
+            e,
+            link,
+        )
+        return
+    logger.info("Linked %s -> %s", link, _data_root(variant))
 
 
 def _ensure_gt_readme(variant: str) -> None:
@@ -710,6 +769,7 @@ def seed_bird_interact(
     logger.info("Upstream BIRD-Interact commit: %s", commit)
 
     _bootstrap_dataset(dataset, force=force)
+    _link_dataset_into_adk(dataset)
 
     if skip_build:
         logger.info("Skipping dataset build (--skip-build).")
