@@ -274,6 +274,7 @@ error), each as `n/total (pct%)`:
 | --- | --- | --- |
 | `BIRD_INTERACT_ADK_DIR` | `start_bird_services.sh`, adapter (`server.py`) | Overrides the ADK checkout path (default `third_party/BIRD-Interact/BIRD-Interact-ADK`). Not in `.env.example`. |
 | `START_BIRD_SERVICES_DRY_RUN` | `start_bird_services.sh` | Set to print the command instead of running it. |
+| `BIRD_INTERACT_REQUIRE_KB_CHILDREN` | adapter (`server.py`) | Set to `1` to make the adapter refuse to start when it finds no `children_knowledge` links for its databases. Off by default: the adapter starts and its `[kb] startup:` log line says what loaded. |
 | `BIRD_SCHEMA_ONLY` | adapter (`server.py`) | `1` runs the schema-only control; set by `--schema-only`. |
 
 General prerequisites (Postgres, `.env`, `uv sync`) are covered in the
