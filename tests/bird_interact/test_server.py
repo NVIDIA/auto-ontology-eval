@@ -718,6 +718,8 @@ def test_load_kb_children_rejects_unsafe_db_name():
         assert isinstance(children, dict)
     finally:
         server_mod._kb_children_cache.clear()
+        server_mod._kb_warned.clear()
+        server_mod._kb_both_warned.clear()
 
 
 def test_missing_session_404():

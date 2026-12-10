@@ -10,6 +10,7 @@ import re
 import time
 import uuid
 import warnings
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
@@ -121,13 +122,23 @@ async def lifespan(app: FastAPI):
         for cs in os.environ.get(key, "").split(",")
         if cs.strip()
     ]
+    bird_interact_strings = {
+        cs.strip()
+        for cs in os.environ.get("BIRD_INTERACT_CONNECTION_STRINGS", "").split(",")
+        if cs.strip()
+    }
+    bird_interact_dbs: list[str] = []
     for cs in connection_strings:
         db_name = database_name_for(cs)
         try:
             _CONNECTORS[db_name] = [create_connector(cs)]
+            if cs in bird_interact_strings:
+                bird_interact_dbs.append(db_name)
         except Exception as e:
             logger.warning("[startup] failed connector for %s: %s", cs, e)
 
+    # Only the BIRD-Interact databases have KB files to check.
+    _check_kb_children(bird_interact_dbs)
     logger.info("[startup] ready — %d connectors loaded", len(_CONNECTORS))
     yield
 
@@ -226,6 +237,12 @@ _ADK_DIR = Path(
 )
 
 _kb_children_cache: dict[str, dict[int, list[int]]] = {}
+# The KB problem last logged per database ("missing" or "unreadable"), so a
+# problem is logged when it starts rather than on every call.
+_kb_warned: dict[str, str] = {}
+# Databases already warned about having a KB file in both lite and full.
+_kb_both_warned: set[str] = set()
+_KB_DATASETS = ("bird-interact-lite", "bird-interact-full")
 
 
 # db_name arrives in the /init_session request body and is interpolated into a
@@ -242,37 +259,151 @@ def _load_kb_children(db_name: str) -> dict[int, list[int]]:
     _load_db_data) but only ever reads the field locally — it never depends on
     upstream relaying children_knowledge over the /knowledge HTTP endpoint.
     """
+    return _read_kb_children(db_name)[1]
+
+
+def _read_kb_children(db_name: str) -> tuple[str, dict[int, list[int]]]:
+    """Return (status, children map) for one database.
+
+    status is "read", "missing" (no KB file), "unreadable" or "rejected" (a
+    name that fails _SAFE_DB_NAME). Anything but "read" comes with an empty
+    map, never a partial one.
+    """
     if not _SAFE_DB_NAME.match(db_name):
         # Empty is routine (a task whose state carries no db_name); anything
         # else non-conforming is worth surfacing.
         if db_name:
             logger.warning("[kb] refusing to load kb for unsafe db_name %r", db_name)
-        return {}
+        return "rejected", {}
     if db_name in _kb_children_cache:
-        return _kb_children_cache[db_name]
+        return "read", _kb_children_cache[db_name]
+    kb_paths = _kb_paths(db_name)
+    if not kb_paths:
+        _warn_kb_once(
+            db_name,
+            "missing",
+            "[kb] no %s_kb.jsonl under %s/{%s}/%s, so this database gets no "
+            "children_knowledge links (re-run the seeder, or check "
+            "BIRD_INTERACT_ADK_DIR)",
+            db_name,
+            _ADK_DIR,
+            ",".join(_KB_DATASETS),
+            db_name,
+        )
+        return "missing", {}
+    kb_path = kb_paths[0]
+    if len(kb_paths) > 1 and db_name not in _kb_both_warned:
+        _kb_both_warned.add(db_name)
+        logger.warning(
+            "[kb] %s has a KB file in both %s; reading %s",
+            db_name,
+            " and ".join(p.parents[1].name for p in kb_paths),
+            kb_path,
+        )
     result: dict[int, list[int]] = {}
-    for dataset in ("bird-interact-lite", "bird-interact-full"):
-        kb_path = _ADK_DIR / dataset / db_name / f"{db_name}_kb.jsonl"
-        if not kb_path.exists():
-            continue
+    try:
+        with open(kb_path, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                if not isinstance(entry, dict):
+                    raise ValueError("a line is not a JSON object")
+                children = entry.get("children_knowledge")
+                if entry.get("id") is not None and isinstance(children, list):
+                    if any(isinstance(c, (list, dict)) for c in children):
+                        raise TypeError("children_knowledge holds a list or object")
+                    result[entry["id"]] = children
+    except (OSError, ValueError, TypeError, RecursionError) as e:
+        # TypeError: an id that can't be a dict key, such as a list.
+        _warn_kb_once(
+            db_name,
+            "unreadable",
+            "[kb] failed to read %s (%s), so this database gets no "
+            "children_knowledge links",
+            kb_path,
+            e,
+        )
+        return "unreadable", {}
+    _kb_warned.pop(db_name, None)
+    # Only a complete read is cached. A missing or unreadable file is looked
+    # for again on the next call, so a fix made while the adapter runs is
+    # picked up.
+    _kb_children_cache[db_name] = result
+    return "read", result
+
+
+def _warn_kb_once(db_name: str, problem: str, msg: str, *args: object) -> None:
+    """Log a KB problem when it starts for a database, not on every call."""
+    if _kb_warned.get(db_name) != problem:
+        _kb_warned[db_name] = problem
+        logger.warning(msg, *args)
+
+
+def _kb_paths(db_name: str) -> list[Path]:
+    """Every ``<dataset>/<db_name>/<db_name>_kb.jsonl`` file under _ADK_DIR, lite first."""
+    paths = (_ADK_DIR / d / db_name / f"{db_name}_kb.jsonl" for d in _KB_DATASETS)
+    return [p for p in paths if _is_file(p)]
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:  # e.g. no permission to search a parent directory
+        return False
+
+
+def _check_kb_children(db_names: Iterable[str]) -> int:
+    """Load the KB children map for each database and log one line on what loaded.
+
+    Returns the number of children_knowledge links found. When
+    BIRD_INTERACT_REQUIRE_KB_CHILDREN is 1 or true, raises RuntimeError if
+    there are none, so the adapter refuses to start without them. Otherwise a
+    problem with a KB file never stops startup.
+    """
+    names = sorted(set(db_names))
+    by_status: dict[str, list[str]] = {
+        "read": [],
+        "missing": [],
+        "unreadable": [],
+        "rejected": [],
+    }
+    with_links = parents = links = 0
+    for name in names:
         try:
-            with open(kb_path) as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    entry = json.loads(line)
-                    children = entry.get("children_knowledge")
-                    if entry.get("id") is not None and isinstance(children, list):
-                        result[entry["id"]] = children
-        except (OSError, json.JSONDecodeError) as e:
-            logger.warning("[kb] failed to read %s: %s", kb_path, e)
-        else:
-            # Only a complete read is cached. A missing or unreadable file is
-            # looked for again on the next call, so a fix made while the
-            # adapter runs is picked up.
-            _kb_children_cache[db_name] = result
-        break
-    return result
+            status, children = _read_kb_children(name)
+        except Exception as e:  # a startup report must not stop startup
+            logger.warning("[kb] failed to check %s: %s", name, e)
+            status, children = "unreadable", {}
+        by_status[status].append(name)
+        db_links = sum(len(c) for c in children.values())
+        if db_links:
+            with_links += 1
+            parents += sum(1 for c in children.values() if c)
+            links += db_links
+    logger.info(
+        "[kb] startup: %d databases under %s: %d read, %d with children_knowledge "
+        "links (%d parents, %d links); no KB file: %s; unreadable: %s; "
+        "rejected names: %s",
+        len(names),
+        _ADK_DIR,
+        len(by_status["read"]),
+        with_links,
+        parents,
+        links,
+        ", ".join(by_status["missing"]) or "none",
+        ", ".join(by_status["unreadable"]) or "none",
+        ", ".join(by_status["rejected"]) or "none",
+    )
+    required = os.environ.get("BIRD_INTERACT_REQUIRE_KB_CHILDREN", "")
+    if links == 0 and required.strip().lower() in ("1", "true"):
+        raise RuntimeError(
+            f"no children_knowledge links loaded for {len(names)} BIRD-Interact "
+            "database(s) (from BIRD_INTERACT_CONNECTION_STRINGS) "
+            f"under {_ADK_DIR}; unset BIRD_INTERACT_REQUIRE_KB_CHILDREN to start "
+            "without them"
+        )
+    return links
 
 
 def _format_external_kb(
