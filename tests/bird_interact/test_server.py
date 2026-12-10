@@ -287,15 +287,11 @@ def test_load_kb_children_rejects_unsafe_db_name():
         # An empty name is routine (state with no db_name) and also yields {}.
         assert server_mod._load_kb_children("") == {}
 
-        # A legitimate name is accepted and memoised whether or not the optional
-        # local Full dataset is installed in the test checkout.
+        # A legitimate name is accepted whether or not the optional local Full
+        # dataset is installed in the test checkout. It is memoised only when
+        # its KB file was read; test_kb_loading.py covers both cases.
         children = server_mod._load_kb_children("labor_certification_applications")
         assert isinstance(children, dict)
-        assert "labor_certification_applications" in server_mod._kb_children_cache
-        assert (
-            server_mod._kb_children_cache["labor_certification_applications"]
-            is children
-        )
     finally:
         server_mod._kb_children_cache.clear()
 

@@ -189,8 +189,12 @@ def _load_kb_children(db_name: str) -> dict[int, list[int]]:
                         result[entry["id"]] = children
         except (OSError, json.JSONDecodeError) as e:
             logger.warning("[kb] failed to read %s: %s", kb_path, e)
+        else:
+            # Only a complete read is cached. A missing or unreadable file is
+            # looked for again on the next call, so a fix made while the
+            # adapter runs is picked up.
+            _kb_children_cache[db_name] = result
         break
-    _kb_children_cache[db_name] = result
     return result
 
 
