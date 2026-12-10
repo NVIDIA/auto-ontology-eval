@@ -69,6 +69,28 @@ class AnnotationPipelineTest(unittest.TestCase):
         self.assertIn("columns_sample_values_enabled", semantic.SAMPLE_VALUE_FLAGS)
         self.assertIn("distinct_value_probing_enabled", semantic.SAMPLE_VALUE_FLAGS)
 
+    def test_flags_turned_off_through_env_without_configurations_table(self) -> None:
+        """Without the frontend there is no table; the env must carry the flags."""
+        semantic, _ = self._semantic_module()
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = (False,)
+        connect = MagicMock()
+        connect.return_value.__enter__.return_value = conn
+        keys = ("columns_sample_values_enabled", "data_profiling_enabled")
+        with (
+            patch.object(semantic.psycopg, "connect", connect),
+            patch.object(semantic, "get_postgres_connection_string"),
+            patch.dict(os.environ, {"DATA_PROFILING_ENABLED": "true"}),
+        ):
+            os.environ.pop("COLUMNS_SAMPLE_VALUES_ENABLED", None)
+            with semantic.flags_stored_off(keys):
+                self.assertEqual(os.environ["COLUMNS_SAMPLE_VALUES_ENABLED"], "false")
+                self.assertEqual(os.environ["DATA_PROFILING_ENABLED"], "false")
+            self.assertNotIn("COLUMNS_SAMPLE_VALUES_ENABLED", os.environ)
+            self.assertEqual(os.environ["DATA_PROFILING_ENABLED"], "true")
+        conn.execute.assert_called_once()
+        conn.commit.assert_not_called()
+
     def test_main_passes_benchmark_name_to_each_ingest(self) -> None:
         ingest = types.ModuleType("auto_ontology_eval.ingestion.ingest")
         ingest.run_ingest = MagicMock()
