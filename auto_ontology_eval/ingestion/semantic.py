@@ -102,14 +102,40 @@ SAMPLE_VALUE_FLAGS = (
 
 @contextmanager
 def flags_stored_off(keys: tuple[str, ...]) -> Iterator[None]:
-    """Store each of *keys* as ``"false"`` in Auto Ontology's configuration.
+    """Turn each of *keys* off in Auto Ontology for the duration of the block.
 
-    A stored value wins over the environment and the registry default, as the
-    Settings page's toggles do. On exit each key gets back the value it had,
-    or no row if it had none.
+    Each key's env var (its upper-cased name) is set to ``"false"``, which
+    decides the flag when Postgres holds no row — including deployments without
+    the frontend, where the ``configurations`` table does not exist. Where the
+    table exists a stored ``"false"`` is written too, since a stored value wins
+    over the environment, as the Settings page's toggles do. On exit each env
+    var and row gets back the value it had, or is removed if it had none.
     """
+    previous_env = {key: os.environ.get(key.upper()) for key in keys}
+    os.environ.update({key.upper(): "false" for key in keys})
+    try:
+        with _rows_stored_off(keys):
+            logger.info("Turned off for this compile: %s", ", ".join(keys))
+            yield
+    finally:
+        for key, value in previous_env.items():
+            if value is None:
+                os.environ.pop(key.upper(), None)
+            else:
+                os.environ[key.upper()] = value
+
+
+@contextmanager
+def _rows_stored_off(keys: tuple[str, ...]) -> Iterator[None]:
+    """Store each of *keys* as ``"false"`` in ``configurations``, if it exists."""
     table = f"{FRONTEND_SCHEMA}.configurations"
     with psycopg.connect(get_postgres_connection_string()) as conn:
+        (exists,) = conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL", (table,)
+        ).fetchone()
+        if not exists:
+            yield
+            return
         rows = conn.execute(
             f"SELECT key, value FROM {table} WHERE key = ANY(%s)", (list(keys),)
         ).fetchall()
