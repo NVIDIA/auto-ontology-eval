@@ -120,9 +120,10 @@ def has_sql_codeblock(text: Optional[str]) -> bool:
 def extract_sql(text: Optional[str]) -> Optional[str]:
     """Pull SQL out of the last fenced ```sql block, or return no prediction.
 
-    Keep the existing normalization for submitted SQL: comment stripping runs
-    with ``DOTALL`` but not ``MULTILINE``, so a ``--`` comment eats the remainder.
-    If nothing remains, let the dataset's scorer decide how to grade a miss.
+    Comments are kept: every engine ignores them, and newlines are preserved so
+    a ``--`` comment cannot swallow the SQL on the lines after it. A block that
+    holds only comments is no prediction; the dataset's scorer decides how to
+    grade a miss.
     """
     if not text:
         return None
@@ -131,10 +132,10 @@ def extract_sql(text: Optional[str]) -> Optional[str]:
     if not matches:
         return None
 
-    ans = matches[-1]
-    ans = re.sub(r"--.*?$|/\*.*?\*/", "", ans, flags=re.DOTALL)
-    ans = re.sub(r"\s+", " ", ans)
-    return re.sub(r"^\*\*.*\*\*", "", ans).strip() or None
+    ans = re.sub(r"^\*\*[^\n]*?\*\*", "", matches[-1].strip()).strip()
+    if not re.sub(r"--[^\n]*|/\*.*?\*/", "", ans, flags=re.DOTALL).strip():
+        return None
+    return ans
 
 
 def result_sets_match(gold: ResultSet, pred: ResultSet) -> bool:
@@ -334,11 +335,12 @@ def _run_mysql(
         import mysql.connector
 
         with contextlib.closing(mysql.connector.connect(**_mysql_params(dsn))) as conn:
-            with contextlib.closing(conn.cursor()) as cur:
+            with contextlib.closing(conn.cursor(dictionary=False)) as cur:
                 if read_only:
                     conn.start_transaction(readonly=True)
                 cur.execute(sql)
-                return list(cur.fetchall()), ""
+                # The connector's annotation also covers dictionary cursors.
+                return cast(ResultSet, cur.fetchall()), ""
     except Exception:
         return None, "error"
 
