@@ -17,8 +17,15 @@ differently and we want numbers that are comparable to each one's own leaderboar
 
 | Dataset | Rule |
 |---|---|
-| everything else | BIRD: `set(gold) == set(pred)` on raw rows |
+| TIGER (`tiger_sqlite`, `tiger_postgres`, `tiger_mysql`) | BIRD row comparison after a single permutation of the result columns; extra columns fail |
 | `beaverbench` | BEAVER `ex_acc`: values stringified and stripped first |
+| everything else | BIRD: `set(gold) == set(pred)` on raw rows |
+
+For TIGER tasks, column order is ignored by default in both arms. Use
+`main.py --strict-column-order` or launch either Gym server with
+`GYM_STRICT_COLUMN_ORDER=1` to require the gold column order. Control output
+from a different scoring mode is not reused. This is a comparison rule for
+TIGER tasks, not the full TIGER benchmark setup or its official grader.
 
 They genuinely disagree. BEAVER treats `1` and `"1"` as equal and strips
 whitespace, but **not** `Decimal("150.250")` and `Decimal("150.25")` -- which on a

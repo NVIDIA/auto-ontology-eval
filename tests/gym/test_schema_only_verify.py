@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from nemo_gym.server_utils import ServerClient
 
-from auto_ontology_eval.gym.exec_match import FailureCode
+from auto_ontology_eval.gym.exec_match import FailureCode, extract_sql
 from resources_servers.schema_only_sql.app import (
     SchemaOnlySqlResourcesServer,
     SchemaOnlySqlResourcesServerConfig,
@@ -115,3 +115,23 @@ def test_bird_submitted_select_one_can_match_a_one_row_gold():
     assert result.extracted_sql == "SELECT 1"
     assert result.had_codeblock
     assert calls == ["SELECT 1", "SELECT COUNT(*) FROM fixture"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            "```sql\n-- Finished walks only (BR-1).\nSELECT farm_name\nFROM farms;\n```",
+            "-- Finished walks only (BR-1).\nSELECT farm_name\nFROM farms;",
+        ),
+        (
+            "```sql\nSELECT a, -- the key\n  b\nFROM t /* all rows */\n```",
+            "SELECT a, -- the key\n  b\nFROM t /* all rows */",
+        ),
+        ("```sql\n**Answer**\nSELECT 1\n```", "SELECT 1"),
+        ("```sql\nSELECT 0\n```\nthen\n```sql\nSELECT 1\n```", "SELECT 1"),
+        ("```sql\n-- No query was produced\n/* none */\n```", None),
+    ],
+)
+def test_extract_sql_keeps_the_query_after_a_comment(answer, expected):
+    assert extract_sql(answer) == expected
