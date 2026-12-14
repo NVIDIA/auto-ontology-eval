@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
 import sqlite3
 import time
@@ -181,13 +182,80 @@ def beaver_result_match(gold: ResultSet, pred: ResultSet) -> bool:
     return norm(gold) == norm(pred)
 
 
-# Comparison rule per dataset. Everything defaults to BIRD's; BEAVER gets its
-# own so its numbers stay comparable to the published leaderboard.
+def column_order_free_match(gold: ResultSet, pred: ResultSet) -> bool:
+    """Apply BIRD's comparison after one common permutation of the columns.
+
+    Column order does not matter for TIGER. This evaluator still rejects extra
+    columns and uses BIRD's row comparison rather than TIGER's official grader.
+    """
+    if result_sets_match(gold, pred):
+        return True
+    if not gold or not pred:
+        return False
+    width = len(gold[0])
+    if any(len(row) != width for rows in (gold, pred) for row in rows):
+        return False
+
+    def signatures(
+        rows: ResultSet, *, use_repr: bool = False
+    ) -> list[set[Any] | list[str]]:
+        if use_repr:
+            return [sorted(repr(row[i]) for row in rows) for i in range(width)]
+        return [{row[i] for row in rows} for i in range(width)]
+
+    try:
+        gold_columns, pred_columns = signatures(gold), signatures(pred)
+    except TypeError:
+        # Match BIRD's sorted-repr fallback for unhashable cells.
+        gold_columns = signatures(gold, use_repr=True)
+        pred_columns = signatures(pred, use_repr=True)
+
+    candidates = [
+        [j for j in range(width) if signature == pred_columns[j]]
+        for signature in gold_columns
+    ]
+    if any(not options for options in candidates):
+        return False
+    positions = sorted(range(width), key=lambda i: len(candidates[i]))
+    order = [0] * width
+    used: set[int] = set()
+    search = [iter(candidates[positions[0]])]
+    while search:
+        i = positions[len(search) - 1]
+        for j in search[-1]:
+            if j in used:
+                continue
+            order[i] = j
+            if len(search) < width:
+                used.add(j)
+                search.append(iter(candidates[positions[len(search)]]))
+                break
+            if result_sets_match(gold, [tuple(row[k] for k in order) for row in pred]):
+                return True
+        else:
+            search.pop()
+            if search:
+                used.remove(order[positions[len(search) - 1]])
+    return False
+
+
+TIGER_DATASETS = frozenset({"tiger_sqlite", "tiger_postgres", "tiger_mysql"})
+STRICT_COLUMN_ORDER_ENV = "GYM_STRICT_COLUMN_ORDER"
 MATCHERS = {"beaverbench": beaver_result_match}
+
+
+def tiger_strict_column_order() -> bool:
+    return os.environ.get(STRICT_COLUMN_ORDER_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
 
 def matcher_for(dataset: str):
     """Return the result-comparison function a dataset should be scored with."""
+    if dataset in TIGER_DATASETS and not tiger_strict_column_order():
+        return column_order_free_match
     return MATCHERS.get(dataset, result_sets_match)
 
 

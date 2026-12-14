@@ -240,17 +240,29 @@ def _jsonl_task_ids(path: Path) -> set[str] | None:
     return task_ids or None
 
 
-def _control_can_be_reused(control_output: Path, control_tasks: Path) -> bool:
-    """Reuse control only when it matches the currently built task corpus."""
+def _control_digest(control_tasks: Path, scoring: str | None) -> str:
+    digest = hashlib.sha256(control_tasks.read_bytes())
+    if scoring is not None:
+        digest.update(b"\0" + scoring.encode())
+    return digest.hexdigest()
+
+
+def _control_can_be_reused(
+    control_output: Path, control_tasks: Path, *, scoring: str | None = None
+) -> bool:
+    """Reuse control only when its task corpus and scoring mode match."""
     output_ids = _jsonl_task_ids(control_output)
     task_ids = _jsonl_task_ids(control_tasks)
     if output_ids is None or output_ids != task_ids:
         return False
 
-    digest = hashlib.sha256(control_tasks.read_bytes()).hexdigest()
+    digest = _control_digest(control_tasks, scoring)
     manifest = control_output.with_suffix(control_output.suffix + ".tasks.sha256")
     if manifest.is_file():
         return manifest.read_text().strip() == digest
+
+    if scoring is not None:
+        return False  # No way to infer which comparer an old rollout used.
 
     # Adopt a legacy output once when its IDs match exactly. From then on the
     # task-content digest catches changed questions, schemas, evidence, or prompts
@@ -260,8 +272,10 @@ def _control_can_be_reused(control_output: Path, control_tasks: Path) -> bool:
     return True
 
 
-def _record_control_tasks(control_output: Path, control_tasks: Path) -> None:
-    digest = hashlib.sha256(control_tasks.read_bytes()).hexdigest()
+def _record_control_tasks(
+    control_output: Path, control_tasks: Path, *, scoring: str | None = None
+) -> None:
+    digest = _control_digest(control_tasks, scoring)
     manifest = control_output.with_suffix(control_output.suffix + ".tasks.sha256")
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(digest + "\n")
@@ -281,6 +295,7 @@ def stage_benchmark(
     value_anchors_csv: str | None = None,
     reuse_control: bool = False,
     evidence: bool = True,
+    strict_column_order: bool = False,
 ) -> None:
     """Run the NeMo Gym benchmark: both arms over the dataset, then compare.
 
@@ -301,6 +316,11 @@ def stage_benchmark(
     the BEAVER leaderboard's Setting 0 does.
     """
     from auto_ontology_eval.gym.compare import compare
+    from auto_ontology_eval.gym.exec_match import (
+        STRICT_COLUMN_ORDER_ENV,
+        TIGER_DATASETS,
+        tiger_strict_column_order,
+    )
     from auto_ontology_eval.gym.tasks import (
         DATASETS,
         SERVER_FOR_ARM,
@@ -352,6 +372,11 @@ def stage_benchmark(
                 "(--start-index / --end-index / --limit)."
             )
 
+    strict = strict_column_order or tiger_strict_column_order()
+    scoring = None
+    if database_name in TIGER_DATASETS:
+        scoring = "tiger-strict-column-order" if strict else "tiger-ignore-column-order"
+
     outputs = {}
     base = Path(run_dir) if run_dir else Path("runs")
     for arm, server in SERVER_FOR_ARM.items():
@@ -360,17 +385,19 @@ def stage_benchmark(
         outputs[label] = out
         if label == "control" and reuse_control:
             control_tasks = task_file(root, "schema_only")
-            if _control_can_be_reused(out, control_tasks):
+            if _control_can_be_reused(out, control_tasks, scoring=scoring):
                 logger.info(
                     "Reusing control arm output with matching task IDs: %s", out
                 )
                 continue
             if out.exists():
                 logger.info(
-                    "Existing control output does not match current tasks; rerunning: %s",
+                    "Existing control output does not match current tasks or scoring; rerunning: %s",
                     out,
                 )
         env = {**os.environ, "GYM_CONCURRENCY": str(concurrency)}
+        if scoring is not None:
+            env[STRICT_COLUMN_ORDER_ENV] = "1" if strict else "0"
         if label == "treatment":
             # Gym's policy call here is discarded, but on the agent's model
             # (REASONING_MODEL) it eats the rate limit and Gym's 3 retries can
@@ -397,7 +424,7 @@ def stage_benchmark(
         logger.info("Running %s arm: %s", label, " ".join(cmd))
         subprocess.run(cmd, cwd=root, check=True, env=env)
         if label == "control":
-            _record_control_tasks(out, task_file(root, "schema_only"))
+            _record_control_tasks(out, task_file(root, "schema_only"), scoring=scoring)
 
     logger.info("Comparing arms")
     status = compare(root / outputs["control"], root / outputs["treatment"])
@@ -759,9 +786,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--reuse-control",
         action="store_true",
         help=(
-            "Reuse an existing schema-only control output when its task IDs exactly "
-            "match the current task set. Run the control when no matching output exists."
+            "Reuse an existing schema-only control output when the tasks and "
+            "scoring mode match. Run the control when no matching output exists."
         ),
+    )
+    parser.add_argument(
+        "--strict-column-order",
+        action="store_true",
+        help="For TIGER, require result columns in the same order as the gold query.",
     )
     parser.add_argument(
         "--no-evidence",
@@ -895,6 +927,7 @@ def main(argv: list[str] | None = None) -> None:
             value_anchors_csv=args.value_anchors_csv,
             reuse_control=args.reuse_control,
             evidence=not args.no_evidence,
+            strict_column_order=args.strict_column_order,
         )
 
 
