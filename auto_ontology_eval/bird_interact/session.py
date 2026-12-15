@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .budget import Budget
+
+if TYPE_CHECKING:
+    from .schema_only import SchemaOnly
 
 
 @dataclass
@@ -59,9 +62,9 @@ class AdapterSession:
     tool_trajectory: list = field(default_factory=list)
     # Auto Ontology interactive session handle
     auto_ontology_session: Any = None
-    # a-Interact only: "coordinator" (the step-by-step coordinator above) or
-    # "unified" (one budget-aware Auto Ontology episode per task; see
-    # server._run_unified_session). Chosen by AO_BIRD_AGENT at init_session.
+    schema_only: SchemaOnly | None = None
+    # "schema_only" in either protocol, otherwise "coordinator" or
+    # the a-Interact "unified" agent selected via AO_BIRD_AGENT.
     agent: str = "coordinator"
     # Unified only: the task's database, the question's knowledge base as a
     # searchable Auto Ontology SessionKnowledge, and the episode's statistics.

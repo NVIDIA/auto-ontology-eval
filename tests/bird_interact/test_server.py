@@ -1443,3 +1443,195 @@ def test_an_unknown_bird_agent_fails_init(monkeypatch):
 
     assert resp.status_code == 500
     assert "AO_BIRD_AGENT" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("mode", ["a-interact", "c-interact"])
+def test_schema_only_runs_the_real_protocol_without_ontology_or_knowledge(
+    monkeypatch, mode
+):
+    import json
+    import httpx
+    from scripts.bird_interact import run_all_bird_interact as runner
+
+    monkeypatch.setenv("BIRD_SCHEMA_ONLY", "1")
+    monkeypatch.setenv("GYM_MODEL", "reasoner")
+    monkeypatch.setenv("AO_BIRD_AGENT", "unified")
+    schema = "CREATE TABLE sales (yr int, sale_id int);"
+    task = {
+        "instance_id": "one",
+        "amb_user_query": "Which sales?",
+        "selected_database": "sales",
+        "sol_sql": "hidden reference",
+        "follow_up": {"query": "Count them", "sol_sql": "hidden follow-up"},
+    }
+    replies = iter(
+        [
+            "ASK: Which year?",
+            "```sql\nSELECT bad FROM sales\n```",
+            "```sql\nSELECT sale_id FROM sales WHERE yr=2023\n```",
+            "```sql\nSELECT count(*) FROM sales WHERE yr=2023\n```",
+        ]
+    )
+    prompts = []
+
+    def answer(request):
+        assert request.url.path == "/v1/chat/completions"
+        payload = json.loads(request.content)
+        assert payload["model"] == "reasoner"
+        prompts.append(str(payload["messages"]))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": next(replies)}}]}
+        )
+
+    mock_client = httpx.AsyncClient(
+        base_url="https://model.test/v1", transport=httpx.MockTransport(answer)
+    )
+    monkeypatch.setattr(server_mod.schema_only, "client", lambda: mock_client)
+    forbidden = MagicMock(
+        side_effect=AssertionError("unexpected ontology or knowledge access")
+    )
+    for name in (
+        "auto_ontology_create_session",
+        "auto_ontology_step",
+        "_format_external_kb",
+    ):
+        monkeypatch.setattr(server_mod, name, forbidden)
+    monkeypatch.setattr(server_mod.bird_http, "get_all_knowledge", forbidden)
+    monkeypatch.setattr(
+        server_mod.bird_http, "get_schema", AsyncMock(return_value=schema)
+    )
+    ask = AsyncMock(return_value="Use 2023")
+    submit = AsyncMock(
+        side_effect=[
+            {"message": "[exec_err_flg] bad column", "reward": 0},
+            {
+                "phase_completed": 1,
+                "has_follow_up": True,
+                "follow_up_query": "Count them",
+                "message": "hidden grader feedback",
+                "reward": 0.7 if mode == "a-interact" else 0.5,
+            },
+            {"phase_completed": 2, "reward": 0.3},
+        ]
+    )
+    transition = AsyncMock()
+    monkeypatch.setattr(server_mod.bird_http, "ask_user", ask)
+    monkeypatch.setattr(server_mod.bird_http, "submit_sql", submit)
+    monkeypatch.setattr(server_mod.bird_http, "phase_transition", transition)
+
+    with TestClient(app) as client:
+
+        def post(url, payload, **kwargs):
+            if url.startswith("http://adapter/"):
+                response = client.post(url, json=payload)
+                response.raise_for_status()
+                return response.json()
+            if url.endswith("/schema"):
+                return {"schema": schema}
+            assert url.endswith(("/init_task", "/cleanup_task", "/phase_transition"))
+            return {}
+
+        monkeypatch.setattr(runner, "post", post)
+        if mode == "a-interact":
+            record = runner.run_task_ainteract(task, "http://adapter", 10, "full")
+            assert record["bird_agent"] == "schema_only"
+            assert record["coins_by_tool"] == {
+                "get_schema": 1,
+                "ask_user": 2,
+                "submit_sql": 9,
+            }
+            assert record["queries"] == 0 and record["budget_used"] == 12
+            assert record["total_reward"] == 1
+            transition.assert_awaited_once_with("one")
+        else:
+            record = runner.run_task(
+                task, "http://adapter", 10, "full", schema_only=True
+            )
+            assert record["phase1_debug_ran"] and record["total_reward"] == 0.8
+            assert "ASK:" not in prompts[2]
+    assert record["phase1_passed"] and record["phase2_passed"]
+    assert record["turns_used"] == 1 and submit.await_count == 3
+    forbidden.assert_not_called()
+    ask.assert_awaited_once_with("one", "Which year?")
+    assert all(
+        schema in p and "Which sales?" in p and "hidden" not in p for p in prompts
+    )
+    assert "Use 2023" in prompts[1] and "bad column" in prompts[2]
+    assert "Count them" not in prompts[2] and "Count them" in prompts[3]
+    assert "Accepted SQL: SELECT sale_id" in prompts[3] and "ASK:" not in prompts[3]
+
+
+@pytest.mark.parametrize("mode", ["a-interact", "c-interact"])
+def test_schema_only_cannot_ask_past_the_limit(monkeypatch, mode):
+    import httpx
+
+    monkeypatch.setenv("BIRD_SCHEMA_ONLY", "1")
+    monkeypatch.setenv("GYM_MODEL", "reasoner")
+    monkeypatch.setattr(
+        server_mod.bird_http,
+        "get_schema",
+        AsyncMock(return_value="CREATE TABLE t (n int)"),
+    )
+    ask = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(server_mod.bird_http, "ask_user", ask)
+    monkeypatch.setattr(server_mod.bird_http, "submit_sql", submit)
+    model = httpx.AsyncClient(
+        base_url="https://model.test/v1",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, json={"choices": [{"message": {"content": "ASK: More?"}}]}
+            )
+        ),
+    )
+    monkeypatch.setattr(server_mod.schema_only, "client", lambda: model)
+    with TestClient(app) as client:
+        task = {"task_id": "two", "mode": mode}
+        state = {
+            "db_schema": "CREATE TABLE t (n int)",
+            "initial_budget": 5,
+            "max_turn": 0,
+        }
+        client.post("/init_session", json={**task, "state": state}).raise_for_status()
+        result = client.post(
+            "/run_session", json={**task, "message": "User Query:\nCount rows"}
+        )
+        assert result.json()["state"]["total_reward"] == 0
+        if mode == "c-interact":
+            assert not result.json()["state"]["_submitted_this_phase"]
+    ask.assert_not_awaited()
+    submit.assert_not_awaited()
+
+
+def test_schema_only_missing_follow_up_sql_does_not_reuse_phase_one(monkeypatch):
+    from scripts.bird_interact import run_all_bird_interact as runner
+
+    task = {
+        "instance_id": "missing",
+        "selected_database": "sales",
+        "amb_user_query": "Which sales?",
+        "follow_up": {"query": "Count them", "sol_sql": "hidden"},
+    }
+    submitted = iter([True, False])
+
+    def post(url, payload, **kwargs):
+        if url.endswith("/schema"):
+            return {"schema": "CREATE TABLE sales (id int)"}
+        if url.endswith("/run_session"):
+            return {
+                "state": {
+                    "_submitted_this_phase": next(submitted),
+                    "phase1_completed": True,
+                    "total_reward": 0.7,
+                    "tool_trajectory": [
+                        {"tool": "submit_sql", "input": {"sql": "SELECT id FROM sales"}}
+                    ],
+                }
+            }
+        return {}
+
+    monkeypatch.setattr(runner, "post", post)
+    record = runner.run_task(task, "http://adapter", 10, "full", schema_only=True)
+    assert record["p1_sql"] == "SELECT id FROM sales"
+    assert record["p2_sql"] is None and not record["phase2_debug_ran"]
+    assert record["total_reward"] == 0.7

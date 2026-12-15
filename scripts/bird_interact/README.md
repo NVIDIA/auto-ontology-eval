@@ -169,6 +169,32 @@ In a-Interact the reference agent pays for these (`get_all_column_meanings`,
 every task. Report a-Interact numbers as "ontology built with the dataset's
 column documentation".
 
+## Schema-only control
+
+Use the batch runner with `--schema-only` for either protocol. Prepare the task
+databases, ground truth and ADK services as above. Skip Auto Ontology catalog
+ingestion and semantic compilation. Set `GYM_MODEL` and
+`DEFAULT_MODELS_API_KEY` for the answering model. Optionally set
+`GYM_MODEL_URL` to an OpenAI-compatible API base ending in `/v1`.
+
+```sh
+data=datasets/bird_interact_full/bird_interact_data_with_gt.jsonl
+uv run python scripts/bird_interact/run_all_bird_interact.py --data "$data" --schema-only --limit 2
+uv run python scripts/bird_interact/run_all_bird_interact.py --data "$data" --mode a-interact --schema-only --limit 2
+```
+
+The model sees the raw ADK schema and question. It can ask the simulator
+for clarification, revise rejected SQL and answer a follow-up after a pass.
+It has no catalog, column meanings, knowledge base or data exploration tools.
+c-Interact keeps its clarification limit and one debug retry per failed
+submission in each phase. a-Interact charges 1 coin for schema, 2 per
+clarification and 3 per submission from the usual budget. Both use the
+same ADK grader as their Auto Ontology runs.
+
+Omit `--agent` with `--schema-only`. Default output names end in
+`_schema_only`, and JSONL records carry `"bird_agent": "schema_only"`.
+Resume a run with its original policy.
+
 ## a-Interact
 
 `--mode a-interact` follows the reference ADK's `orchestrator/ainteract.py`:
