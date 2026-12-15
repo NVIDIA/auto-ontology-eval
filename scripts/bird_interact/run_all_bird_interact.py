@@ -209,6 +209,8 @@ def run_task(
     phase_timeout: float,
     dataset_label: str,
     _current_phase: list | None = None,
+    *,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
     """_current_phase is a single-element list the caller can read to find which
     phase was active when a TimeoutException fires."""
@@ -268,9 +270,11 @@ def run_task(
 
     # ── fetch schema + knowledge from :6002 ──────────────────────────────────
     db_schema = post(f"{DB_ENV_URL}/schema", {"task_id": task_id}).get("schema", "")
-    external_kb = post(f"{DB_ENV_URL}/knowledge", {"task_id": task_id}).get(
-        "knowledge", "[]"
-    )
+    external_kb = "[]"
+    if not schema_only:
+        external_kb = post(f"{DB_ENV_URL}/knowledge", {"task_id": task_id}).get(
+            "knowledge", "[]"
+        )
 
     # ── init_session on Auto Ontology adapter ────────────────────────────────
     post(
@@ -283,6 +287,7 @@ def run_task(
                 "mode": "c-interact",
                 "db_name": db_name,
                 "db_schema": db_schema,
+                "user_query": amb_query,
                 "external_kb": external_kb,
                 "max_turn": max_turn,
                 "phase_max_turns": max_turn * 3,
@@ -311,6 +316,13 @@ def run_task(
     )
     state = resp.get("state", {})
 
+    def submitted_sql(state: dict) -> str | None:
+        # The trajectory spans phases. A missing prediction must never
+        # inherit the previous turn's SQL or earn an extra debug attempt.
+        if schema_only and not state.get("_submitted_this_phase"):
+            return None
+        return _extract_sql(state.get("tool_trajectory", []))
+
     p1_pass = state.get("phase1_completed", False)
     record["phase1_passed"] = p1_pass
     record["total_reward"] = state.get("total_reward", 0.0)
@@ -320,7 +332,7 @@ def run_task(
     record["unresolved_entities_start"] = state.get("unresolved_entities_start", [])
     record["unresolved_entities_end"] = state.get("unresolved_entities_end", [])
     record["resolved_entities"] = state.get("resolved_entities", [])
-    record["p1_sql"] = _extract_sql(state.get("tool_trajectory", []))
+    record["p1_sql"] = submitted_sql(state)
     record["exec_error_p1"] = _exec_error(state.get("_last_submit_raw"))
     record["turns_used"] = len(state.get("dialogue_history", [])) // 2
     record["timing"]["phase1_clarification_secs"] = state.get(
@@ -331,7 +343,7 @@ def run_task(
     # ── Phase 1 Debug ─────────────────────────────────────────────────────────
     if _current_phase is not None:
         _current_phase[0] = "phase1_debug"
-    if not p1_pass:
+    if not p1_pass and (not schema_only or record["p1_sql"]):
         debug_msg = build_debug_message(state.get("_last_submit_raw", ""))
         t0 = time.time()
         resp = post(
@@ -344,7 +356,7 @@ def run_task(
         record["phase1_passed"] = p1_pass
         record["phase1_debug_ran"] = True
         record["total_reward"] = state.get("total_reward", 0.0)
-        record["p1_debug_sql"] = _extract_sql(state.get("tool_trajectory", []))
+        record["p1_debug_sql"] = submitted_sql(state)
         record["exec_error_p1"] = record["exec_error_p1"] or _exec_error(
             state.get("_last_submit_raw")
         )
@@ -371,14 +383,14 @@ def run_task(
         p2_pass = state.get("phase2_completed", False)
         record["phase2_passed"] = p2_pass
         record["total_reward"] = state.get("total_reward", 0.0)
-        record["p2_sql"] = _extract_sql(state.get("tool_trajectory", []))
+        record["p2_sql"] = submitted_sql(state)
         record["exec_error_p2"] = _exec_error(state.get("_last_submit_raw"))
         record["timing"]["phase2_sql_gen_secs"] = state.get("timing_sql_gen_secs")
 
         # ── Phase 2 Debug ─────────────────────────────────────────────────────
         if _current_phase is not None:
             _current_phase[0] = "phase2_debug"
-        if not p2_pass:
+        if not p2_pass and (not schema_only or record["p2_sql"]):
             debug_msg = build_debug_message(state.get("_last_submit_raw", ""))
             t0 = time.time()
             resp = post(
@@ -391,7 +403,7 @@ def run_task(
             record["phase2_passed"] = p2_pass
             record["phase2_debug_ran"] = True
             record["total_reward"] = state.get("total_reward", 0.0)
-            record["p2_debug_sql"] = _extract_sql(state.get("tool_trajectory", []))
+            record["p2_debug_sql"] = submitted_sql(state)
             record["exec_error_p2"] = record["exec_error_p2"] or _exec_error(
                 state.get("_last_submit_raw")
             )
@@ -606,7 +618,13 @@ def main() -> None:
         default="c-interact",
         help="Interaction protocol (default: c-interact)",
     )
-    parser.add_argument(
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument(
+        "--schema-only",
+        action="store_true",
+        help="Use GYM_MODEL with the raw schema and conversation, without Auto Ontology.",
+    )
+    policy.add_argument(
         "--agent",
         choices=["coordinator", "unified"],
         default=None,
@@ -697,6 +715,8 @@ def main() -> None:
         args.phase_timeout = 1800.0 if ainteract else 600.0
     if args.output is None:
         args.output = "ainteract_query_all" if ainteract else "cinteract_query_all"
+        if args.schema_only:
+            args.output += "_schema_only"
     csv_columns = AINTERACT_CSV_COLUMNS if ainteract else CSV_COLUMNS
 
     agent_url = f"http://127.0.0.1:{args.agent_port}"
@@ -724,9 +744,16 @@ def main() -> None:
     resumed_ids: set[str] = set()
     if args.resume and jsonl_path.exists():
         with jsonl_path.open() as f:
-            resumed_ids = {
-                json.loads(line)["instance_id"] for line in f if line.strip()
-            }
+            for line in f:
+                if line.strip():
+                    previous = json.loads(line)
+                    if (
+                        previous.get("bird_agent") == "schema_only"
+                    ) != args.schema_only:
+                        parser.error(
+                            "Cannot resume with a different schema-only setting"
+                        )
+                    resumed_ids.add(previous["instance_id"])
         exclude_ids = (exclude_ids or set()) | resumed_ids
     force_include_ids = set(args.force_include) if args.force_include else None
     dataset_label = _infer_dataset_label(Path(args.data))
@@ -775,15 +802,19 @@ def main() -> None:
     # ── Start Auto Ontology adapter (once for all tasks) ─────────────────────
     # Always log the first 5 tasks for diagnostics; silent after that.
     adapter_log = run_dir / f"{args.output}_adapter.log"
-    print(f"\nStarting Auto Ontology adapter on :{args.agent_port} ...")
+    adapter = "schema-only" if args.schema_only else "Auto Ontology"
+    print(f"\nStarting {adapter} adapter on :{args.agent_port} ...")
     print(f"  (adapter logs → {adapter_log})")
     # a-Interact charges 2 coins per ask; the output-type question answers
     # none of the task's ambiguities, so it is off unless .env turns it on.
+    overrides = {"BIRD_SCHEMA_ONLY": "1" if args.schema_only else "0"}
+    if args.agent:
+        overrides["AO_BIRD_AGENT"] = args.agent
     adapter_proc = start_auto_ontology_adapter(
         args.agent_port,
         log_path=adapter_log,
         env_defaults={"ASK_OUTPUT_TYPE": "false"} if ainteract else None,
-        env_overrides={"AO_BIRD_AGENT": args.agent} if args.agent else None,
+        env_overrides=overrides,
     )
 
     t_run_start = time.time()
@@ -792,7 +823,7 @@ def main() -> None:
 
     try:
         if not check_health(
-            agent_url, f"Auto Ontology adapter :{args.agent_port}", timeout=60
+            agent_url, f"{adapter} adapter :{args.agent_port}", timeout=60
         ):
             sys.exit(1)
         workers = max(1, args.workers)
@@ -839,7 +870,12 @@ def main() -> None:
             _current_phase: list = ["phase1"]
             try:
                 record = run_task(
-                    task, agent_url, args.phase_timeout, dataset_label, _current_phase
+                    task,
+                    agent_url,
+                    args.phase_timeout,
+                    dataset_label,
+                    _current_phase,
+                    schema_only=args.schema_only,
                 )
             except httpx.TimeoutException:
                 phase_hint = _current_phase[0]
@@ -935,6 +971,9 @@ def main() -> None:
         def emit_result(result: tuple[int, dict, int, dict[str, Any]]) -> None:
             nonlocal csv_is_new, n_pass, n_fail, n_error, sum_reward
             _i, _task, max_turn, record = result
+
+            if args.schema_only:
+                record["bird_agent"] = "schema_only"
 
             # Write results immediately (safe on crash)
             _append_jsonl(record, jsonl_path)
@@ -1046,7 +1085,7 @@ def main() -> None:
                     start_available()
 
     finally:
-        print("\nStopping Auto Ontology adapter...")
+        print(f"\nStopping {adapter} adapter...")
         adapter_proc.terminate()
         try:
             adapter_proc.wait(timeout=5)
