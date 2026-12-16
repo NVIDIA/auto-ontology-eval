@@ -359,3 +359,29 @@ along with the rest of `results/`.
 `prompts.py` holds only judging prompts. BEAM's RAG answer prompt is
 deliberately absent: this benchmark does not re-run their retrieval baseline,
 so nothing would read it, and vendored text nothing reads is text that rots.
+
+## Scoring with NeMo Gym's BEAM server
+
+`gym_export.py` turns an answers file into the inputs and rollouts that `gym eval
+reverify` reads, so Gym's `resources_servers/beam` does the judging instead of
+`judge.py`. Use a Gym checkout with the upstream-identical judge
+([NVIDIA-NeMo/Gym#7626](https://github.com/NVIDIA-NeMo/Gym/pull/7626)); keep this
+repo on `nemo-gym==0.7.0`, whose lock is unaffected.
+
+```
+.venv/bin/python -m auto_ontology_eval.beam.gym_export --scale 100K --tag agent
+cd <Gym checkout>
+gym eval reverify --config resources_servers/beam/configs/beam.yaml --model-type vllm_model \
+  --inputs <repo>/results/beam/100K/agent_gym_inputs.jsonl \
+  --rollouts <repo>/results/beam/100K/agent_gym_rollouts.jsonl \
+  --output <repo>/results/beam/100K/agent_gym_scored.jsonl --overwrite \
+  +judge_api_key=$KEY +judge_model_name=azure/openai/gpt-4.1-mini +allow_openai_version_skew=true \
+  +beam.resources_servers.beam.judge_scale=partial \
+  +beam.resources_servers.beam.strict_upstream=true
+```
+
+Those four settings are what make the judge upstream's: `gpt-4.1-mini` at temperature 0,
+the 0 / 0.5 / 1 scale, and no answer clean-up. `allow_openai_version_skew` is needed only
+while the Gym checkout's `openai` differs from its own pin. Event ordering is reported as
+`tau_norm`, as upstream does, so compare `overall` here with BEAM's published table, and
+not with `overall` from `judge.py`, which scores that ability by nuggets.
