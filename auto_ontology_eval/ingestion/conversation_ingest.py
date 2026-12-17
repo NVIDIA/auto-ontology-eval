@@ -41,12 +41,14 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "CORPORA",
     "DEFAULT_REVISION",
+    "EVAL_USER",
     "ingest_conversations",
     "ingest_corpus",
     "scope_for",
@@ -68,6 +70,11 @@ DATASETS_DIR = Path(__file__).resolve().parents[2] / "datasets"
 CORPORA: dict[str, str] = {
     "beam": "chat",
 }
+
+#: The user every ingested transcript belongs to, and the one the benchmark
+#: asks as. Conversation memory is per user: the agent reads only the asking
+#: user's transcripts, and none when no user is named.
+EVAL_USER = "auto-ontology-eval"
 
 #: The revision each corpus is read at unless one is named. Per corpus rather
 #: than one default for all, because the revisions are not comparable: BEAM's
@@ -165,8 +172,10 @@ def ingest_conversations(
     *reset* clears a scope's vectors before reloading it, which is what makes
     a re-ingest after a parser change honest. Without it, turns that no longer
     exist keep answering searches.
+
+    Each transcript is written as :data:`EVAL_USER`'s, the user the benchmark
+    asks as: see :func:`_ingest_owned`.
     """
-    from auto_ontology.conversations.ingest import run_conversation_ingest
     from auto_ontology.conversations.sources import create_source
 
     reader = create_source(source, root)
@@ -177,9 +186,7 @@ def ingest_conversations(
         conversation = reader.read(conversation_id)
         database_name = scope(conversation_id)
         started = time.monotonic()
-        written = run_conversation_ingest(
-            conversation, database_name=database_name, reset=reset
-        )
+        written = _ingest_owned(conversation, database_name=database_name, reset=reset)
         total += written
         logger.info(
             "[%d/%d] %s: %d turns in %.1fs",
@@ -191,6 +198,38 @@ def ingest_conversations(
         )
     logger.info("Ingested %d turn(s) across %d conversation(s)", total, len(targets))
     return total
+
+
+def _ingest_owned(conversation: Any, *, database_name: str, reset: bool) -> int:
+    """Ingest *conversation* as :data:`EVAL_USER`'s transcript. Returns the turns written.
+
+    The library recalls a transcript only for the user whose upload row holds
+    it, and one written with no row is no one's, so the agent would find
+    nothing. The row is reserved before the turns are written and marked
+    ingested after, as an upload's is; the turns go through the same
+    ``run_conversation_ingest`` as before, so *reset* still decides whether
+    the conversation's old vectors are cleared first.
+    """
+    from auto_ontology.conversations.ingest import run_conversation_ingest
+    from auto_ontology.dal import conversation_uploads as uploads
+
+    upload = uploads.start_upload(
+        database_name=database_name,
+        conversation_id=conversation.conversation_id,
+        file_name=f"{conversation.conversation_id}.json",
+        size_bytes=sum(len(t.question) + len(t.answer) for t in conversation.turns),
+        uploaded_by=EVAL_USER,
+        replace=True,
+    ).upload
+    try:
+        written = run_conversation_ingest(
+            conversation, database_name=database_name, reset=reset
+        )
+    except Exception as exc:
+        uploads.fail_upload(upload, error=(str(exc) or type(exc).__name__)[:500])
+        raise
+    uploads.finish_ingest(upload, turns=written)
+    return written
 
 
 def main() -> int:
