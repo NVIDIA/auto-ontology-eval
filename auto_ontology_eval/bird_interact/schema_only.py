@@ -20,7 +20,7 @@ from .session import AdapterSession
 
 logger = logging.getLogger(__name__)
 
-# Attempts per model call and the first backoff, as beam.endpoint.with_retry.
+# Attempts per model call and the first backoff (4 attempts, exponential backoff).
 # Gym retries the control's calls too; without this a rate limit would fail
 # schema-only tasks that the Auto Ontology arm, which retries, still runs.
 ATTEMPTS = 4

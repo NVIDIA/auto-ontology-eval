@@ -9,12 +9,10 @@ two files ``gym eval reverify`` reads -- the task inputs and the rollouts -- so 
 scoring is done by Gym's ``resources_servers/beam`` and by nothing in this package:
 
     python -m auto_ontology_eval.beam.gym_export --scale 100K --tag agent
-    cd <Gym checkout on the beam-upstream-judge branch>
-    gym eval reverify --config resources_servers/beam/configs/beam.yaml \\
-        --model-type vllm_model --inputs <inputs.jsonl> --rollouts <rollouts.jsonl> \\
-        --output <scored.jsonl> +judge_api_key=... +judge_model_name=us/azure/openai/gpt-4.1-mini \\
-        +beam.resources_servers.beam.judge_scale=partial \\
-        +beam.resources_servers.beam.strict_upstream=true
+
+:mod:`.gym_score` does this and the scoring in one step; run the export alone to
+score by hand with ``gym eval reverify --config resources_servers/beam/configs/beam_upstream.yaml``
+from a NeMo Gym checkout.
 
 The agent's answer is the only thing taken from the answers file besides the rubric
 and the question's identity. The conversation history is not put into the prompt:
@@ -29,8 +27,6 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-
-from .run import RESULTS_DIR, answers_path, load_answers
 
 __all__ = ["export", "inputs_row", "rollout_row"]
 
@@ -96,10 +92,14 @@ def export(
     scale: str,
     tag: str = "agent",
     *,
-    results_dir: Path = RESULTS_DIR,
+    results_dir: Path | None = None,
     out_dir: Path | None = None,
 ) -> tuple[Path, Path]:
     """Write ``<tag>_gym_inputs.jsonl`` and ``<tag>_gym_rollouts.jsonl``; return both paths."""
+    # Imported here: ``run`` imports the scorer, which imports this module.
+    from .run import RESULTS_DIR, answers_path, load_answers
+
+    results_dir = RESULTS_DIR if results_dir is None else results_dir
     answers = load_answers(scale, tag, results_dir)
     out = out_dir or answers_path(scale, tag, results_dir).parent
     out.mkdir(parents=True, exist_ok=True)

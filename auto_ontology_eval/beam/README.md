@@ -72,8 +72,10 @@ search read by one reader is precisely BEAM's RAG baseline, and they published
 it for four readers — our weaker re-run of a number they already measured
 would only invite being quoted as ours.
 
-Nothing about the instrument is a flag. The judge prompt, the judge model, the
-event-ordering metric and the single round all come from `config.py`. The two
+Nothing about the instrument is a flag. The judge is NeMo Gym's BEAM server
+(see [Scoring with NeMo Gym's BEAM server](#scoring-with-nemo-gyms-beam-server),
+which this step needs set up first), and the judge model and the single round
+come from `config.py`. The two
 options that do vary are `--scale` and `--conversations`, and leaving
 `--conversations` off is the point: the run defaults to all twenty
 conversations at 100K, which is what the paper's table averages. A subset is
@@ -156,24 +158,24 @@ directory uses 100K throughout, because that is what has to be fetched.
 ## How a score is computed
 
 One instrument: the paper's own, so that a number of ours lands on the table
-they published rather than on a scale nobody else has used. Their judge prompt,
-the judge model their code hardcodes, their rank correlation for event ordering
-and their single pass. All of it is fixed in `config.py`, not by a flag, and
-recorded on every scored row and in every summary as `judge_prompt` so a
-verdict read back later can be checked against the instrument it is being
-compared as.
+they published rather than on a scale nobody else has used. The judging is done
+by NeMo Gym's BEAM server run with its `beam_upstream.yaml` preset -- the
+unified rubric judge, `gpt-4.1-mini` at temperature 0 over chat completions,
+their rank correlation for event ordering and their single pass -- which was
+checked against upstream's own `compute_metrics.py` run unchanged. The model and
+the number of rounds are fixed in `config.py`, not by a flag, and the
+instrument is recorded on every scored row and in every summary as
+`judge_prompt` so a verdict read back later can be checked against the
+instrument it is being compared as.
 
 Each question carries a rubric: a list of **nuggets**, atomic self-contained
 claims the response has to satisfy. The judge sees one nugget and the response
-— **not the question**, which is the defect described below — and returns
-`0.0`, `0.5` or `1.0`. Every nugget is then judged a second time with the
-question supplied, which is the one place this harness departs from upstream;
-both scores are recorded and only the first is comparable to their table.
-Verdicts are recorded as returned rather than rounded
-onto that three-point scale, because upstream does no rounding and a judge
-drifting off its own scale is worth seeing. The question's score is the mean
-over its nuggets, for nine of the ten abilities. At 100K that is 400 questions
-and 1,051 nuggets, a median of 2 per question and up to 9.
+-- **not the question**, which is upstream's behaviour and is kept so scores
+stay comparable with their table -- and returns `0.0`, `0.5` or `1.0`.
+Verdicts are used as returned rather than rounded onto that three-point scale,
+because upstream does no rounding. The question's score is the mean over its
+nuggets, for nine of the ten abilities. At 100K that is 400 questions and 1,051
+nuggets, a median of 2 per question and up to 9.
 
 Event ordering is the exception, scored the way their `compute_metrics.py`
 scores it: an LLM aligns the events the response lists against the rubric's
@@ -185,10 +187,12 @@ There is no gold answer to diff against: BEAM ships a non-empty
 `ideal_response` for its 40 abstention questions and leaves it blank for all
 360 others. The rubric is the reference.
 
-An unparseable or failed judge reply **raises** rather than scoring 0.0, so a
-judge outage cannot be read as a system that answered badly. Connection-shaped
-endpoint failures are retried below the judge first, so a blip does not fail a
-round.
+A judge call that fails after the endpoint's retries masks the question, and the
+run **fails** rather than scoring the survivors, so a judge outage cannot be read
+as a system that answered badly. A reply that cannot be read as a score counts as
+0.0 for that rubric item and is reported as `judge_errors` in the summary
+(upstream's code would raise; Gym counts it so one reply does not lose a
+conversation).
 
 Per-conversation ability scores are averaged across conversations, then the ten
 ability means are averaged into the headline number. With two questions per
@@ -205,9 +209,9 @@ a number of ours means knowing them.
 
 | | What the instrument does |
 |---|---|
-| Judge prompt | rubric nugget + response, with no question (scored again with it, reported separately) |
+| Judge prompt | rubric nugget + response, with no question |
 | Judge model | `gpt-4.1-mini`, temperature 0 |
-| Judge failure | raises |
+| Judge failure | the run fails; an unreadable reply counts 0.0 |
 | Verdicts | as returned |
 | Event ordering | Kendall tau-b over aligned events |
 | Reader | theirs: GPT-4.1-nano, Gemini-2.0-flash, Qwen2.5-32B, Llama-4-Maverick. Ours: the agent |
@@ -271,72 +275,41 @@ Four things this table says.
   one vector and everything it invented at the bottom of the other, which reads
   as anti-correlation. Scoring near 0.5 here would already be an improvement.
 
-### The one metric that is not theirs
+### Event ordering: two numbers, one headline
 
-Our headline scores event ordering by its rubric nuggets. The paper's table
-above scores that one ability by `tau_norm` instead.
+The paper's table scores event ordering by `tau_norm`, and so does `overall`:
+that is the figure to read against 0.358.
 
-Upstream computes both. `evaluate_event_ordering` in `compute_metrics.py` runs
-the rank correlation and then puts the same rubric through
-`unified_llm_judge_base_prompt`, storing the result as `llm_judge_score`;
-`report_results.py` then takes `tau_norm` for event ordering and
-`llm_judge_score` for the other nine. So the nugget figure is BEAM's own, and
-BEAM declines to publish it.
-
-Every vendor result we are ranked against publishes the nugget figure. Cognee
-reports `beam_rubric` as its headline with `kendall_tau` beside it; mem0 scores
-nuggets and calls tau "additional"; Hindsight implements tau and then states
-in `score_result` that all categories are scored by nuggets "NOT Kendall-tau —
-for head-to-head parity with mem0/the field". Mastra and past.dev publish
-neither the metric nor an artifact to infer it from.
-
-Both numbers are therefore on every run:
+Upstream also computes a rubric-nugget score for event ordering
+(`evaluate_event_ordering` in `compute_metrics.py` stores it as
+`llm_judge_score`) and `report_results.py` then takes `tau_norm` for that one
+ability and `llm_judge_score` for the other nine. Several vendors rank on the
+nugget figure for all ten abilities instead, so a run keeps it too:
 
 | Summary key | Event ordering by | Compare against |
 |---|---|---|
-| `overall` | rubric nuggets | other vendors' published scores |
-| `overall_paper_metric` | `tau_norm`, reported with `event_ordering_tau_norm` | **the table above, including 0.358** |
+| `overall` | `tau_norm`, reported with `event_ordering_tau_norm` | **the table above, including 0.358** |
+| `overall_nugget_mean` | rubric nuggets | vendors that publish the nugget figure for all ten abilities |
 
 At 100K the gap between them is about four points, and none of it is the run.
+Runs made before the judge moved to NeMo Gym reported the nugget figure as
+`overall` and the tau figure as `overall_paper_metric`.
 
 ## Layout
 
 ```
 beam/
-  run.py             the benchmark: answer, judge, pool the rounds
+  run.py             the benchmark: answer, score, pool the rounds
   config.py          the published setup: their judge model, one round
-  judge.py           BEAM's judge: each nugget scored with the question and without
-  prompts.py         their prompt text, verbatim and MIT (THIRD_PARTY_NOTICES.md)
-  endpoint.py        reaching a model, retries, reading a score out of a reply
-  scoring.py         tau-b, then question scores to ability means to the overall
+  gym_score.py       score with NeMo Gym's BEAM server; ability means and the overall
+  gym_export.py      this agent's answers as Gym rollouts
   reference.py       their published 100K table, checked against itself
 ```
 
-Flat, because there is one instrument. A nested package here would have to
-divide the judge from the plumbing it uses and the config that names it, and
-when that was tried the two levels imported each other in both directions —
-which is what a boundary looks like once it has stopped being one.
-
-`endpoint.py` stays separate from `judge.py` for a different reason: reaching
-a model and deciding what an answer is worth are different jobs, and the
-retry has to sit *below* the point where a verdict is formed. A dropped
-connection that became a 0.0 would be indistinguishable from an answer that
-failed its rubric.
-
-`prompts.py` is the one file here that is not ours. It holds BEAM's three
-judging prompts as string literals and nothing else — no helper, no loader —
-so the whole file can carry their MIT header and their copyright truthfully.
-That is also why the substitution helpers live in `judge.py` instead: a file
-that mixes their text with our code cannot state a licence cleanly, and this
-repository is public.
-
-Nothing in it may be edited.
-`tests/conversation/test_vendored_prompts.py` pins the sha256 of each string,
-since a prompt changed by accident would move our score while still looking
-like a comparison. It hashes the values rather than the file, so reformatting
-the Python around them is free. Eight lines end in whitespace that the test
-lists by line number, because an editor trimming on save is the likeliest way
-this breaks and a bare hash mismatch would not say so.
+Flat, because there is one instrument. The judge itself is not in this
+repository: prompts, judge calls and the event-ordering arithmetic live in NeMo
+Gym's `resources_servers/beam`, so there is one copy of BEAM's judge to keep
+faithful to upstream, and nothing here vendors upstream's text.
 
 Two steps live outside this directory, because neither is specific to BEAM.
 `scripts/seed/seed_beam.py` fetches the corpus into `datasets/beam/<scale>/`,
@@ -356,32 +329,38 @@ write rather than having to delete behind it.
 Run output lands in the repository's `results/beam/`, which is git-ignored
 along with the rest of `results/`.
 
-`prompts.py` holds only judging prompts. BEAM's RAG answer prompt is
-deliberately absent: this benchmark does not re-run their retrieval baseline,
-so nothing would read it, and vendored text nothing reads is text that rots.
-
 ## Scoring with NeMo Gym's BEAM server
 
-`gym_export.py` turns an answers file into the inputs and rollouts that `gym eval
-reverify` reads, so Gym's `resources_servers/beam` does the judging instead of
-`judge.py`. Use a Gym checkout with the upstream-identical judge
-([NVIDIA-NeMo/Gym#7626](https://github.com/NVIDIA-NeMo/Gym/pull/7626)); keep this
-repo on `nemo-gym==0.7.0`, whose lock is unaffected.
+`gym_score.py` exports the answers (`gym_export.py`), has `gym eval reverify`
+score them, and reads the result back. It needs a NeMo Gym checkout that has
+`resources_servers/beam/configs/beam_upstream.yaml`
+([NVIDIA-NeMo/Gym#7626](https://github.com/NVIDIA-NeMo/Gym/pull/7626)); this
+repository stays on `nemo-gym==0.7.0`, which is only the library the other Gym
+servers here use.
 
 ```
-.venv/bin/python -m auto_ontology_eval.beam.gym_export --scale 100K --tag agent
-cd <Gym checkout>
-gym eval reverify --config resources_servers/beam/configs/beam.yaml --model-type vllm_model \
-  --inputs <repo>/results/beam/100K/agent_gym_inputs.jsonl \
-  --rollouts <repo>/results/beam/100K/agent_gym_rollouts.jsonl \
-  --output <repo>/results/beam/100K/agent_gym_scored.jsonl --overwrite \
-  +judge_api_key=$KEY +judge_model_name=azure/openai/gpt-4.1-mini +allow_openai_version_skew=true \
-  +beam.resources_servers.beam.judge_scale=partial \
-  +beam.resources_servers.beam.strict_upstream=true
+export GYM_DIR=<path to the NeMo Gym checkout>
+export JUDGE_API_KEY=...                       # falls back to DEFAULT_MODELS_API_KEY
+export GYM_REVERIFY_ARGS="+allow_openai_version_skew=true"   # only if Gym's venv needs it
 ```
 
-Those four settings are what make the judge upstream's: `gpt-4.1-mini` at temperature 0,
-the 0 / 0.5 / 1 scale, and no answer clean-up. `allow_openai_version_skew` is needed only
-while the Gym checkout's `openai` differs from its own pin. Event ordering is reported as
-`tau_norm`, as upstream does, so compare `overall` here with BEAM's published table, and
-not with `overall` from `judge.py`, which scores that ability by nuggets.
+Step 2 above then scores through it. To score an existing answers file on its own:
+
+```
+.venv/bin/python - <<'EOF'
+from pathlib import Path
+from auto_ontology_eval.beam import run
+run.judge_answers(scale="100K", tag="agent_r1", results_dir=Path("results/beam-agent"))
+EOF
+```
+
+It writes `<tag>_gym_scored.jsonl` (Gym's own output) beside the usual
+`<tag>.jsonl` and `<tag>_summary.json`.
+
+The preset judges over chat completions, as upstream's `ChatOpenAI` does. Gym's
+default `beam.yaml` calls `/v1/responses` instead, and on the NVIDIA inference
+API that changes `gpt-4.1-mini`'s verdicts. On 400 answers at 100K, the preset
+agreed with upstream's own code on 1,035 of 1,051 nuggets (98.5%) against 968
+(92.1%) for the default config, and scored 0.7354 overall to upstream's 0.7344.
+Even over the same route `gpt-4.1-mini` at temperature 0 is not fully
+repeatable, so two runs of the same judge will not agree on every nugget.
