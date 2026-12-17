@@ -39,7 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auto_ontology_eval.beam.judge import DEFAULT_JUDGE_MODEL  # noqa: E402
+from auto_ontology_eval.beam.gym_score import DEFAULT_JUDGE_MODEL  # noqa: E402
 from auto_ontology_eval.beam.reference import (  # noqa: E402
     METHOD_NOTES,
     METHODS,

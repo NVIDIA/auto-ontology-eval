@@ -48,17 +48,20 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
 from langchain_core.callbacks import get_usage_metadata_callback
 
-from .endpoint import make_ask, resolve_judge_model
-from . import judge as instrument
+from .gym_score import (
+    DEFAULT_JUDGE_MODEL,
+    ability_means,
+    mean,
+    overall,
+    score_answers,
+)
 from .reference import best, column
-from .scoring import ORDERING_ABILITY, ability_means, mean, overall
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +80,7 @@ RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "beam"
 #: There is only one, which is exactly why it is still written down: a result
 #: file that does not say how it was judged cannot be read years later, and
 #: this repository has already scored BEAM two different ways.
-JUDGE_PROMPT = "beam"
+JUDGE_PROMPT = "gym:beam_upstream"
 
 
 def scope_for(scale: str, conversation_id: str) -> str:
@@ -584,49 +587,22 @@ def _answer_settings(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return settings
 
 
-def _ordering_metric(
-    results: Sequence[dict[str, Any]],
-    scored: Sequence[tuple[str, str, float]],
-) -> dict[str, Any]:
-    """Event ordering by the paper's metric, and the overall it would produce.
-
-    Upstream computes both numbers for this ability and publishes the tau; we
-    score the nuggets and publish that. Rather than argue which is right, both
-    are reported, and a reader comparing against a given table can pick the one
-    that table was built with.
-
-    Returns nothing at all when the run had no event-ordering question, so a
-    partial run cannot show a paper-metric overall that no tau went into.
-    """
-    taus = [
-        r["ordering"]["tau_norm"]
-        for r in results
-        if r.get("ordering") and "tau_norm" in r["ordering"]
-    ]
-    if not taus:
-        return {}
-
-    tau_mean = mean(taus)
-    swapped = [
-        (conversation_id, ability, tau_mean if ability == ORDERING_ABILITY else score)
-        for conversation_id, ability, score in scored
-    ]
-    return {
-        "event_ordering_tau_norm": tau_mean,
-        "overall_paper_metric": overall(swapped),
-    }
-
-
 def judge_answers(
     *,
     scale: str,
     tag: str = "agent",
     judge_model: str | None = None,
-    workers: int = 4,
-    limit: int | None = None,
     results_dir: Path = RESULTS_DIR,
 ) -> dict[str, Any]:
-    """Score an answers file. Returns the summary.
+    """Score an answers file with NeMo Gym's BEAM judge. Returns the summary.
+
+    The judging is Gym's (:mod:`.gym_score`); this adds what a result file needs
+    beyond a score -- which questions, which graphs, which answer settings.
+
+    ``overall`` is BEAM's published metric: the mean of the ten ability means,
+    with event ordering scored by ``tau_norm`` and the other nine by the mean of
+    their rubric items. ``overall_nugget_mean`` scores event ordering by its
+    rubric items too, which is how earlier runs of this repository reported it.
 
     The summary lands only at the end, unlike the per-question rows. A partial
     summary read as a score is worse than no summary: the headline number gives
@@ -634,46 +610,40 @@ def judge_answers(
     its questions actually ran.
     """
     rows = load_answers(scale, tag, results_dir)
-    if limit is not None:
-        rows = rows[:limit]
+    model = judge_model or DEFAULT_JUDGE_MODEL
+    logger.info("Judging %d answer(s) with NeMo Gym's BEAM judge, %s", len(rows), model)
 
-    model = resolve_judge_model(judge_model, instrument.DEFAULT_JUDGE_MODEL)
-    ask = make_ask(model=model)
-    logger.info(
-        "Judging %d answer(s) with %s, workers=%d",
-        len(rows),
-        model,
-        workers,
-    )
+    started = time.monotonic()
+    results = score_answers(scale, tag, results_dir, judge_model=model)
+    seconds = time.monotonic() - started
 
-    def work(row: dict[str, Any]) -> dict[str, Any]:
-        started = time.monotonic()
-        result = instrument.score_question(
-            conversation_id=row["conversation_id"],
-            ability=row["ability"],
-            question=row["question"],
-            response=row["response"],
-            rubric=row["rubric"],
-            ask=ask,
-        )
-        return {
-            **{k: v for k, v in asdict(result).items() if k != "verdicts"},
-            "question_index": row["question_index"],
-            "difficulty": row["difficulty"],
-            "verdicts": [asdict(v) for v in result.verdicts],
-            # On every row, so a verdict read back later can be checked against
-            # the judge it is being compared as.
-            "judge_prompt": JUDGE_PROMPT,
-            "judge_model": model,
-            "seconds": round(time.monotonic() - started, 1),
-        }
-
+    by_key = {
+        (str(r["conversation_id"]), r["ability"], int(r["question_index"])): r
+        for r in rows
+    }
     out_dir = results_dir / scale
-    results, seconds = _run_concurrently(
-        rows, work, out=out_dir / f"{tag}.jsonl", workers=workers, verb="judged"
-    )
+    with (out_dir / f"{tag}.jsonl").open("w", encoding="utf-8") as handle:
+        for result in results:
+            answer = by_key[
+                (result["conversation_id"], result["ability"], result["question_index"])
+            ]
+            handle.write(
+                json.dumps(
+                    {
+                        **result,
+                        "question": answer["question"],
+                        "response": answer["response"],
+                        "difficulty": answer["difficulty"],
+                        "judge_prompt": JUDGE_PROMPT,
+                        "judge_model": model,
+                    }
+                )
+                + "\n"
+            )
 
     scored = [(r["conversation_id"], r["ability"], r["score"]) for r in results]
+    nuggets = [(r["conversation_id"], r["ability"], r["nugget_mean"]) for r in results]
+    taus = [r["ordering"]["tau_norm"] for r in results if r.get("ordering")]
     summary = {
         "scale": scale,
         "tag": tag,
@@ -691,12 +661,9 @@ def judge_answers(
         **_answer_settings(rows),
         "judge_model": model,
         "judge_prompt": JUDGE_PROMPT,
-        "judge_errors": sum(
-            1
-            for r in results
-            for v in r["verdicts"]
-            if str(v["reason"]).startswith("ERROR:")
-        ),
+        # A reply Gym could not read as a score counts as 0 for that rubric
+        # item; a failed call masks the question and fails the run instead.
+        "judge_errors": sum(r["n_judge_parse_failed"] for r in results),
         # How each scored conversation's graph was built. On the summary and
         # not in a note somewhere, because the settings change what the agent
         # can retrieve, and two runs built differently are not two runs.
@@ -705,14 +672,8 @@ def judge_answers(
         ),
         "ability_means": ability_means(scored),
         "overall": overall(scored),
-        # Event ordering twice over, because the field disagrees about how to
-        # score it and the two answers are 40-odd points apart. ``overall``
-        # above scores it by nuggets, like the other nine abilities and like
-        # every published vendor result. These two carry the paper's own
-        # choice, ``tau_norm``, which is what its printed averages contain --
-        # so ``overall_paper_metric`` is the only figure here that can be read
-        # against LIGHT's 0.358, and the only one that should be.
-        **_ordering_metric(results, scored),
+        "overall_nugget_mean": overall(nuggets),
+        **({"event_ordering_tau_norm": mean(taus)} if taus else {}),
         "seconds": round(seconds, 1),
     }
     (out_dir / f"{tag}_summary.json").write_text(json.dumps(summary, indent=2))
@@ -810,12 +771,9 @@ def _report(summary: dict[str, Any]) -> None:
             logger.info("  %-26s %6.3f", ability, means[ability])
 
     logger.info("%s", "-" * 58)
-    # Gapped against the paper-metric overall, not the headline. The paper's
-    # columns score event ordering by tau, so the headline -- which scores it
-    # by nuggets, for parity with the vendors -- is some 4 points higher for
-    # reasons that have nothing to do with the run. Subtracting it from 0.358
-    # would be the very comparison this module warns about everywhere else.
-    ours = summary.get("overall_paper_metric", summary["overall"])
+    # ``overall`` is the paper's own metric -- event ordering by tau -- so it is
+    # the figure that can be read against LIGHT's 0.358.
+    ours = summary["overall"]
     for method, label in (("rag", "BEAM RAG baseline"), ("light", "BEAM LIGHT")):
         who, score = best(method)
         logger.info(
@@ -825,13 +783,13 @@ def _report(summary: dict[str, Any]) -> None:
             ours - score,
             who,
         )
-    logger.info("  %-26s %6.3f", "OVERALL (nuggets)", summary["overall"])
-    if "overall_paper_metric" in summary:
+    logger.info("  %-26s %6.3f", "OVERALL", summary["overall"])
+    if "overall_nugget_mean" in summary:
         logger.info(
-            "  %-26s %6.3f   (event ordering by tau %.3f)",
-            "OVERALL (paper metric)",
-            summary["overall_paper_metric"],
-            summary["event_ordering_tau_norm"],
+            "  %-26s %6.3f   (event ordering by its nuggets, not tau %.3f)",
+            "OVERALL (nugget mean)",
+            summary["overall_nugget_mean"],
+            summary.get("event_ordering_tau_norm", float("nan")),
         )
     if len(means) < 10:
         logger.warning(
@@ -893,7 +851,6 @@ def run_rounds(
                 scale=scale,
                 tag=round_tag,
                 judge_model=judge_model,
-                workers=workers,
                 results_dir=results_dir,
             )
         )
@@ -917,6 +874,7 @@ def run_rounds(
         "judge_model": per_round[0]["judge_model"],
         "judge_prompt": per_round[0]["judge_prompt"],
         "judge_errors": sum(s["judge_errors"] for s in per_round),
+        "overall_nugget_mean": mean([s["overall_nugget_mean"] for s in per_round]),
         "ability_means": {
             a: mean(
                 [s["ability_means"][a] for s in per_round if a in s["ability_means"]]
