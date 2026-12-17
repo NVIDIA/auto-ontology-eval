@@ -105,6 +105,24 @@ def test_a_failed_ingest_marks_the_row_failed_and_raises(
     assert calls[-1] == ("fail", "embedding endpoint down")
 
 
+def test_an_interrupted_ingest_marks_the_row_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row left ingesting would refuse the next run for an hour."""
+
+    def interrupted() -> int:
+        raise KeyboardInterrupt
+
+    calls = _library(monkeypatch, ingest=interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        conversation_ingest._ingest_owned(
+            _CONVERSATION, database_name="beam_100K_2", reset=True
+        )
+
+    assert calls[-1] == ("fail", "KeyboardInterrupt")
+
+
 def test_beam_asks_as_the_user_its_transcripts_belong_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

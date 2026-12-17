@@ -225,7 +225,9 @@ def _ingest_owned(conversation: Any, *, database_name: str, reset: bool) -> int:
         written = run_conversation_ingest(
             conversation, database_name=database_name, reset=reset
         )
-    except Exception as exc:
+    except BaseException as exc:
+        # Ctrl-C too: a row left ingesting refuses the next run for the
+        # ingest lease, an hour.
         uploads.fail_upload(upload, error=(str(exc) or type(exc).__name__)[:500])
         raise
     uploads.finish_ingest(upload, turns=written)
