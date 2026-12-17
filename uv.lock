@@ -235,7 +235,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "auto-ontology-server", git = "https://github.com/NVIDIA/auto-ontology.git?rev=8a336ad51c40dcc798fc6bb5aa725e1373563c1f" },
+    { name = "auto-ontology-server", git = "https://github.com/NVIDIA/auto-ontology.git?rev=8bb47f29a3d15696350af9fe6db515999c7e1366" },
     { name = "datasets", specifier = ">=5.0.1" },
     { name = "huggingface-hub", specifier = ">=1.28.0" },
     { name = "matplotlib", specifier = ">=3.11.1" },
@@ -252,7 +252,7 @@ dev = [
 [[package]]
 name = "auto-ontology-server"
 version = "1.4.0"
-source = { git = "https://github.com/NVIDIA/auto-ontology.git?rev=8a336ad51c40dcc798fc6bb5aa725e1373563c1f#8a336ad51c40dcc798fc6bb5aa725e1373563c1f" }
+source = { git = "https://github.com/NVIDIA/auto-ontology.git?rev=8bb47f29a3d15696350af9fe6db515999c7e1366#8bb47f29a3d15696350af9fe6db515999c7e1366" }
 dependencies = [
     { name = "alembic" },
     { name = "apache-ossie-nvidia-auto-ontology" },
@@ -271,6 +271,7 @@ dependencies = [
     { name = "mysql-connector-python" },
     { name = "numpy" },
     { name = "openai" },
+    { name = "oracledb" },
     { name = "pandas" },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
@@ -2087,6 +2088,29 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/2e/21/910f085c0b83b80e45c341c7859baef37c877046b2c44c88d5ff2d5db948/opentelemetry_semantic_conventions-0.66b0.tar.gz", hash = "sha256:97a77dce484c54861e7eeff7651fd8a806dd3c30e501dc316730215ec36890e6", size = 150247, upload-time = "2026-09-25T12:32:44.827Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f4/93/2ad416d69c4ca8fd21ebc6894f23f4eda744dc6f43a14d7a9ffd7ed3abbd/opentelemetry_semantic_conventions-0.66b0-py3-none-any.whl", hash = "sha256:175b19dd98c4473f4f43a2b1df59186fd7b4a48cd3f77cbe03438b6d6fda230a", size = 206277, upload-time = "2026-09-25T12:32:26.484Z" },
+]
+
+[[package]]
+name = "oracledb"
+version = "26.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/89/26/65a7033ab1231dc48a08374dbce6b0c8dd5620b1928d038137172a3a0e04/oracledb-26.2.0.tar.gz", hash = "sha256:de58e608b342b2ca20998904b00e14fb3149ef3b925cefac5f252541868085d4", size = 958947, upload-time = "2026-11-24T17:55:14.01Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3a/65/824cd6ded7e2f626f82b1b3b045dd72c2f159c7cfee6671225bc8c7e3f1a/oracledb-26.2.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:c38e4b5c6042adb3f8270ccc0e2403c2f321cad8d7205adc24db8480f2effcf0", size = 5040694, upload-time = "2026-11-24T17:55:51.649Z" },
+    { url = "https://files.pythonhosted.org/packages/48/b4/313cc7a7764d7824dc6a36e30339253ae4fa550023df010ea8b9165eb9e0/oracledb-26.2.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f859e15d99442fa32dfe1a8c07600b7952fa1dfad8c3b23cf7d8752703886182", size = 2529868, upload-time = "2026-11-24T17:55:52.982Z" },
+    { url = "https://files.pythonhosted.org/packages/24/23/0eb9a5705e5b672de614144d62508cae6b7d77e9c9c155db1b925e07029b/oracledb-26.2.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:aecaf563460e7a93dbf8f0257d831e765eff5f4af7b8c97b27fce1d69d19b948", size = 2734255, upload-time = "2026-11-24T17:55:54.164Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/38/5b7c824120c27d7d40c4159bcd0063880f0794c33e5317555d87cfe617a7/oracledb-26.2.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:bd1d1e49cf793daaaaa8e4d1e537cbbc9141740d75cc6ab6cfab39ed75d299f5", size = 2584486, upload-time = "2026-11-24T17:55:55.663Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/d9/764bcc064b69e4f1ad95ec3731fc42c09562b2782d13464ac84405e82860/oracledb-26.2.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:3dc30848b0ede62cd103c1e456f125ae94489889e529d0fe193e5772239609e9", size = 2763102, upload-time = "2026-11-24T17:55:56.99Z" },
+    { url = "https://files.pythonhosted.org/packages/55/de/39c1a4286105c53de9ae16e1403a6a3242404ffe7aa2fecf472b59384096/oracledb-26.2.0-cp313-cp313-win32.whl", hash = "sha256:0f51fca81fa27b8c5c4171d8f6809f7c6ae73246d2af8777060e1156a9191b2a", size = 1635053, upload-time = "2026-11-24T17:55:58.185Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/e9/46b8b510c0d96fb65cd0e044f063458469151fa6ff8b91b44b92a3d4e060/oracledb-26.2.0-cp313-cp313-win_amd64.whl", hash = "sha256:4bb4e2d9834832bc2b905801440c15c1ec7256bdec4fc8ecbbd0407baec88102", size = 2024403, upload-time = "2026-11-24T17:55:59.275Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/34/6cef1e46419740d44b0a231881c63e7ca0998072957509181ee007a61f3a/oracledb-26.2.0-cp313-cp313-win_arm64.whl", hash = "sha256:2e1cc5105b46e19b33f4a10e63a19e83a061b47adf57d064fb5bb2261ef05e2d", size = 1735949, upload-time = "2026-11-24T17:56:00.824Z" },
+    { url = "https://files.pythonhosted.org/packages/00/61/a8b91047e9307b5f8bb86391c416c12067b997950017767b71e92f6e54c3/oracledb-26.2.0-graalpy313-graalpy253_313_native-macosx_11_0_arm64.whl", hash = "sha256:df47d59bb83f36ba0233d50938955a6f99b56b28e5a89aa755c47ddcba564cc0", size = 2480227, upload-time = "2026-11-24T17:56:27.166Z" },
+    { url = "https://files.pythonhosted.org/packages/35/b2/991bcf47bed995597c4e5e1fcba4fd5f759462a841542ad05b439fe7146b/oracledb-26.2.0-graalpy313-graalpy253_313_native-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f8c455046d81517a3846a8b4362105fc06e50da3dc096da7fea554c551f4dd13", size = 2449995, upload-time = "2026-11-24T17:56:28.497Z" },
+    { url = "https://files.pythonhosted.org/packages/df/55/2c8032cc645e07a8ff607a0b50d7324d3464a6d7e57a09981e814198986c/oracledb-26.2.0-graalpy313-graalpy253_313_native-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3bf287c13bfe3979ba80716a69b1c1a576d76952361267053db27f969e51f694", size = 2706145, upload-time = "2026-11-24T17:56:30.042Z" },
 ]
 
 [[package]]

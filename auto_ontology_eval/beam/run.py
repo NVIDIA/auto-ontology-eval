@@ -307,8 +307,13 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
     )
     from auto_ontology.retrieval.text_to_sql.state import AgentRequest
 
+    from auto_ontology_eval.ingestion.conversation_ingest import EVAL_USER
+
     answer = get_agent_response_with_state(
         AgentRequest(
+            # Memory is read only for the asking user; the ingest wrote every
+            # transcript as this one's.
+            user_id=EVAL_USER,
             question=question,
             calculation=False,
             information=False,
