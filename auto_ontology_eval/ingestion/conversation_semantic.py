@@ -125,9 +125,12 @@ def run_conversation_semantic(
     # ``verify: null`` would answer the question it exists to answer with
     # "whatever the configuration row said at the time", which is nothing.
     if verify is None:
-        from auto_ontology.infra.feature_flags import is_conversation_verify_enabled
+        from auto_ontology.infra.feature_flags import (
+            CONVERSATION_VERIFY_ENABLED_KEY,
+            is_flag_enabled,
+        )
 
-        verify = is_conversation_verify_enabled()
+        verify = is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY)
         logger.info("Verification is %s by configuration.", "on" if verify else "off")
 
     _wipe(database_name=database_name)
@@ -141,7 +144,7 @@ def run_conversation_semantic(
         # the one moment a reset is safe.
         reset_vectors=True,
         window_chars=window_chars,
-        verify=verify,
+        check_against_turns=verify,
         subject_agent=subject_agent,
     )
 
