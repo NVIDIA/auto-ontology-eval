@@ -6,9 +6,8 @@ ties them together and calls out the things that are easy to miss.
 
 ## Scope — read this first
 
-- **c-Interact and a-Interact.** c-Interact is the default; a-Interact runs
-  through `run_all_bird_interact.py --mode a-interact` (see
-  [a-Interact](#a-interact) below). The other run scripts are c-Interact only.
+- **a-Interact only.** The adapter speaks the reference ADK's a-Interact
+  protocol (`orchestrator/ainteract.py`) and refuses any other mode.
 - **Query-category tasks only.** Management tasks are explicitly excluded —
   `scripts/bird_interact/run_all_bird_interact.py` hardcodes a `category == "query"` filter
   (`_load_tasks`, look for `# Hardcoded: query category only`). If you write a
@@ -19,40 +18,18 @@ ties them together and calls out the things that are easy to miss.
 
 ## Pipeline flow
 
-Each task runs `init → Phase 1 (clarify + generate SQL) → [Phase 1 debug retry
-if wrong] → Phase 2 (follow-up + generate SQL) → [Phase 2 debug retry if
-wrong]`. Phase 1 is the only phase that asks the user clarifying questions —
-Phase 2 asks none.
-
-**Clarification (Phase 1 only).** Each turn checks output type, resolves
-entities against the schema/KB, and scans for incomplete formulas, then an
-LLM decides ASK or PROCEED. After each answer, **merge question** (`merge.py`)
-folds it into the running question, preserving prior formulas/definitions, so
-SQL generation sees one coherent question instead of a scattered Q&A
-transcript.
-
-**Debug phase.** If a submitted SQL fails, an execution error is relayed back
-verbatim; a wrong-but-executable result gets a generic retry prompt plus a
-couple of correctness checklists instead. Straight to another SQL-generation
-attempt.
-
-**Follow-up (Phase 2).** No clarification. **Merge follow-up question**
-(`followup_merge.py`) rewrites the follow-up into a self-contained question by
-resolving references against the Phase 1 question and its SQL, carrying forward
-the columns/tables/formulas/values it depends on.
+Each task is one `run_session` call carrying only the database name, the
+ambiguous query and a bird-coin budget. Inside that call one budget-aware Auto
+Ontology ReAct episode (`auto_ontology.retrieval.interactive.run_interactive_task`)
+works through both phases:
 
 ```
-init
-├─ Phase 1
-│   ├─ clarify loop: ask user ⇄ merge question   (repeats until ready)
-│   ├─ generate SQL → submit
-│   └─ if failed → debug retry (no clarify) → submit
-├─ phase_transition
-├─ Phase 2
-│   ├─ merge follow-up question
-│   ├─ generate SQL → submit
-│   └─ if failed → debug retry → submit
-└─ cleanup
+init_session (buy schema + column meanings + KB: 3 coins)
+└─ run_session
+    ├─ Phase 1: retrieve (free) ⇄ ask_user (2) ⇄ run_sql (1) → submit (3)
+    │   └─ wrong grade → fix and resubmit while the budget lasts
+    ├─ phase_transition (on a Phase 1 pass with a follow-up)
+    └─ Phase 2: same tools, follow-up question in the same conversation
 ```
 
 ## 1. Seed the dataset
@@ -90,7 +67,7 @@ datasets/bird_interact[_full]/gt/bird_interact_data_with_gt.jsonl
 ```
 
 Then re-run the seeder (step 1) to regenerate the combined data file that the
-runners actually read.
+runner actually reads.
 
 ## 3. Start the Bird services
 
@@ -117,35 +94,26 @@ commands at the end of step 1 (`docker compose up -d ...`,
 
 ## 4. Run
 
-Three run scripts, same underlying pipeline (`init → phase1 [→ debug] → phase2 [→ debug]`):
-
-| Script | Use for |
-| --- | --- |
-| `scripts/bird_interact/smoke_bird_interact.py` | One task, minimal — sanity-check the three-port setup end to end, then shuts the adapter down. |
-| `scripts/bird_interact/eval_bird_interact.py` | One task, full parity with the real orchestrator flow (pick by `--instance-id`, `--db`, or `--random`). |
-| `scripts/bird_interact/run_all_bird_interact.py` | Batch/overnight — all (or filtered) query tasks, adapter started once and reused, results written incrementally so a crash doesn't lose progress. |
-| `scripts/bird_interact/run_bird_interact_cinteract.py` | Runs the **official** Bird c-Interact orchestrator (not our own re-implementation) against the Auto-Ontology adapter. ⚠️ Its manual uvicorn bootstrap does **not** go through `start_bird_services.sh`, so it does **not** apply the ADK patches — prefer one of the scripts above unless you specifically need the official orchestrator, and if you do use it, apply `scripts/bird_interact/patches/adk_p1snap_name_collision.patch` to the ADK checkout manually first (the script prints a loud warning if it detects the checkout is unpatched). |
-
-All three (except `run_bird_interact_cinteract.py`) require `:6001` and
-`:6002` already up (step 3) and start the Auto-Ontology adapter themselves (default port
-`:6003`).
-
-`run_all_bird_interact.py` is the one you'll use for scored runs. Key flags:
+`scripts/bird_interact/run_all_bird_interact.py` runs all (or filtered) query
+tasks. It requires `:6001` and `:6002` already up (step 3), starts the
+Auto-Ontology adapter itself once (default port `:6003`) and reuses it, and
+writes results incrementally so a crash doesn't lose progress. Key flags:
 
 | Flag | Purpose |
 | --- | --- |
 | `--data` | Path to the combined GT jsonl (default: `datasets/bird_interact/bird_interact_data_with_gt.jsonl`). Point this at `bird_interact_full/...` to run Full. |
-| `--output` | Output stem → `results/<stem>/<stem>.jsonl` + `.csv` (default `cinteract_query_all`). |
+| `--output` | Output stem → `results/<stem>/<stem>.jsonl` + `.csv` (default `ainteract_query_all`). |
 | `--limit N` | Cap number of tasks. |
 | `--difficulty {simple,moderate,challenging}` | Filter to one tier. |
 | `--shuffle` | Randomize task order. **Not seeded** — there is no `random.seed()` call anywhere in the pipeline, so a shuffled run's task order is not reproducible between runs. If you need a reproducible subset, use `--include`/`--force-include` with explicit instance IDs instead. |
 | `--include IDS...` / `--exclude IDS...` | Run only / skip specific instance_ids. |
 | `--force-include IDS...` | Guarantee these instance_ids are in the run, fill the rest of `--limit` from the remaining pool. |
 | `--agent-port` (default 6003) | Auto-Ontology adapter port. |
-| `--agent {coordinator,unified}` | a-Interact only: which agent answers each task (see [Unified agent](#unified-agent)). Sets `AO_BIRD_AGENT` for the adapter, over `.env`; default is `AO_BIRD_AGENT`, else `coordinator`. |
-| `--phase-timeout` (default 1800s for a-interact, 600s for c-interact) | Per `run_session` HTTP call. a-Interact matches the reference orchestrator's 1800s; c-Interact stays at 600s. |
+| `--phase-timeout` (default 1800s) | Per `run_session` HTTP call, the reference orchestrator's limit. |
 | `--health-timeout` (default 10s) | Per-service health-check timeout before giving up. |
-| `--overwrite` | Overwrite an existing output stem instead of failing. |
+| `--workers N` | Tasks run concurrently, at most one per database. |
+| `--overwrite` / `--resume` | Replace an existing output stem, or append to it and skip the tasks it already has. |
+| `--schema-only` | Run the [schema-only control](#schema-only-control) instead of Auto Ontology. |
 
 Recommended for long runs (prevents the Mac from sleeping mid-run):
 
@@ -164,47 +132,15 @@ meanings as `field.path: meaning` lines. Run
 after seeding to ingest them. For these two the compile stores the sample-value
 flags off, so it never samples or probes source values.
 
-In a-Interact the reference agent pays for these (`get_all_column_meanings`,
-1 coin); building them into the ontology gives them to Auto Ontology free on
-every task. Report a-Interact numbers as "ontology built with the dataset's
+The reference agent pays for these (`get_all_column_meanings`, 1 coin), and so
+does the adapter, once per task. Building them into the ontology additionally
+makes them searchable. Report numbers as "ontology built with the dataset's
 column documentation".
 
-## Schema-only control
+## Budget
 
-Use the batch runner with `--schema-only` for either protocol. Prepare the task
-databases, ground truth and ADK services as above. Skip Auto Ontology catalog
-ingestion and semantic compilation. Set `GYM_MODEL` and
-`DEFAULT_MODELS_API_KEY` for the answering model. Optionally set
-`GYM_MODEL_URL` to an OpenAI-compatible API base ending in `/v1`.
-
-```sh
-data=datasets/bird_interact_full/bird_interact_data_with_gt.jsonl
-uv run python scripts/bird_interact/run_all_bird_interact.py --data "$data" --schema-only --limit 2
-uv run python scripts/bird_interact/run_all_bird_interact.py --data "$data" --mode a-interact --schema-only --limit 2
-```
-
-The model sees the raw ADK schema and question. It can ask the simulator
-for clarification, revise rejected SQL and answer a follow-up after a pass.
-It has no catalog, column meanings, knowledge base or data exploration tools.
-c-Interact keeps its clarification limit and one debug retry per failed
-submission in each phase. a-Interact charges 1 coin for schema, 2 per
-clarification and 3 per submission from the usual budget. Both use the
-same ADK grader as their Auto Ontology runs.
-
-Omit `--agent` with `--schema-only`. Default output names end in
-`_schema_only`, and JSONL records carry `"bird_agent": "schema_only"`.
-Resume a run with its original policy.
-
-## a-Interact
-
-`--mode a-interact` follows the reference ADK's `orchestrator/ainteract.py`:
-one `run_session` call per task, carrying only the database name, the
-ambiguous query and a bird-coin budget of `6 + 2 × ambiguities + 2 × patience`
-(patience = 3). That call waits 1800 seconds, the same limit as
-`run_agent_session` in the reference orchestrator. The adapter then runs the
-whole task inside that call —
-Phase 1, debug retries, the user simulator's phase transition, the follow-up
-and its retries — and charges every action at the reference tool prices
+The budget is the reference `6 + 2 × ambiguities + 2 × patience` (patience =
+3). Every action is charged at the reference tool prices
 (`auto_ontology_eval/bird_interact/budget.py`):
 
 | Action | Cost |
@@ -214,50 +150,25 @@ and its retries — and charges every action at the reference tool prices
 | `ask_user` | 2 |
 | `submit_sql` | 3 |
 
-What differs from c-Interact:
-
 - **No fixed debug retry.** A phase keeps resubmitting while the budget lasts.
-  It stops early if a debug turn regenerates SQL that already failed, since a
-  resubmission would be graded the same.
-- **Asks are budget-bound.** An ask is allowed while the balance still covers
-  the ask and one submission, which is the reference rule. Phase 2 still asks
-  nothing.
-- **Phase 1 holds 4 coins in the same wallet.** A phase-1 query or ask is
-  refused when it would leave fewer than 4 coins. `submit_sql` can spend those
-  coins, including a debug submission and one that spends the wallet to zero.
-  Phase 2 has no floor: its queries spend until fewer than 1 coin remains. A
-  refused query is not treated as a bad SQL statement: generation stops and
-  the SQL already produced is submitted. An empty submit action falls back to
-  that last generated SQL; if none exists, it stops without paying for an empty
-  submission. If the user simulator returns its failure fallback, further asks
-  stop, so a dead simulator cannot spend the rest of the wallet on empty
-  answers.
 - **Reward ignores retries.** The grader awards 0.7 / 0.3 for a pass however
-  many submissions it took; c-Interact's 0.5 / 0.2 debug rewards don't apply.
+  many submissions it took.
 - **Budget rules match the reference callbacks.** A submission is allowed even
   when the balance can't cover it, as the final action. One that spends the
   balance to zero also ends the task, even after a Phase 1 pass.
 - **Auto Ontology's own queries are charged as `execute_sql`.** Each session
   gets its connectors wrapped in `MeteredConnector` (`budget.py`), which
   charges every `execute()` 1 coin and refuses one the balance can't cover,
-  as the reference tool does. They still run against the base database
+  as the reference tool does. A refused query reaches the agent as a refusal,
+  not as a SQL error to fix. Queries still run against the base database
   directly, not through the DB environment. Schema introspection on the
   connector stays free, since the schema was already bought.
+- **A dead user simulator stops the asking.** If the simulator returns its
+  failure fallback, further asks are refused, so it cannot spend the rest of
+  the wallet on empty answers.
 
-Output records carry `initial_budget`, `budget_used`, charged and refused
-query counts (`queries`, `queries_refused`), per-phase submission counts and a `stop_reason` (`done`, `budget_exhausted`, `repeated_sql`, ...)
-in place of c-Interact's debug columns, plus `bird_agent`, `asks`,
-`coins_by_tool` and, for the unified agent, `lookups`,
-`lookups_before_first_ask` and `agent_trajectory`. The default output stem is
-`ainteract_query_all`. `analyze_bird_interact.py` is written for c-Interact
-records; on an a-Interact run it adds a "Bird-Coin Usage" section split by
-agent.
+## The agent
 
-### Unified agent
-
-`AO_BIRD_AGENT=unified` (or `--agent unified`) replaces the coordinator's
-step-by-step loop for a-Interact with one budget-aware Auto Ontology ReAct
-episode per task (`auto_ontology.retrieval.interactive.run_interactive_task`).
 The model itself:
 
 - looks up the semantic layer (`retrieve` with `purpose=information`: terms,
@@ -277,40 +188,58 @@ The model itself:
   conversation, and the episode ends on a Phase 2 pass or when no submission
   is affordable.
 
-The adapter still buys schema, column meanings and KB for 3 coins up front.
-It charges the reference prices and relays asks, submissions and the phase
-transition. It does not cap clarification turns, hold a Phase 1 query floor,
-or stop on a repeated SQL: `ask_user` is offered only while it leaves a
-submission's 3 coins, and the episode refuses to resend a query already
-graded wrong. The numeric-type and row-order rewrites the coordinator applies
-before grading are shared with it. The similar-table row counts `retrieve`
-would run are off (`TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS=0`), so `retrieve`
-stays free, and `retrieve` always shows descriptions and column meanings whole
-(`TEXT_TO_SQL_REACT_CLIP_CATALOG=false`, over `.env`). Requires an Auto Ontology install that has
-`run_interactive_task`; the coordinator runs on older pins.
+The adapter charges the reference prices and relays asks, submissions and the
+phase transition. It does not cap clarification turns or stop on a repeated
+SQL: `ask_user` is offered only while it leaves two submissions' 6 coins, and
+the episode refuses to resend a query already graded wrong. The similar-table
+row counts `retrieve` would run are off
+(`TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS=0`), so `retrieve` stays free, and
+`retrieve` always shows descriptions and column meanings whole
+(`TEXT_TO_SQL_REACT_CLIP_CATALOG=false`, over `.env`).
 
-Compare the two on the same subset:
+## Schema-only control
 
-```bash
-uv run python scripts/bird_interact/run_all_bird_interact.py --mode a-interact \
-  --agent coordinator --include <ids...> --output ab_coordinator
-uv run python scripts/bird_interact/run_all_bird_interact.py --mode a-interact \
-  --agent unified --include <ids...> --output ab_unified
+Use the batch runner with `--schema-only`. Prepare the task databases, ground
+truth and ADK services as above. Skip Auto Ontology catalog ingestion and
+semantic compilation. Set `GYM_MODEL` and `DEFAULT_MODELS_API_KEY` for the
+answering model. Optionally set `GYM_MODEL_URL` to an OpenAI-compatible API
+base ending in `/v1`.
+
+```sh
+data=datasets/bird_interact_full/bird_interact_data_with_gt.jsonl
+uv run python scripts/bird_interact/run_all_bird_interact.py --data "$data" --schema-only --limit 2
 ```
+
+The model sees the raw ADK schema and question. It can ask the simulator
+for clarification, revise rejected SQL and answer a follow-up after a pass.
+It has no catalog, column meanings, knowledge base or data exploration tools.
+It is charged 1 coin for the schema, 2 per clarification and 3 per submission
+from the usual budget, and graded by the same ADK grader as Auto Ontology.
+Its Phase 1 asks stop once they would leave fewer than 4 coins
+(`PHASE1_QUERY_FLOOR`), and it stops early if it regenerates SQL that already
+failed, since a resubmission would be graded the same.
+
+Default output names end in `_schema_only`, and JSONL records carry
+`"bird_agent": "schema_only"`. Resume a run with its original policy.
 
 ## 5. Results — where and what format
 
 Each run writes to `results/<stem>/`:
 
-- **`<stem>.jsonl`** — rich per-task run records (dialogue history, extracted
-  entities, timing, generated SQL per phase, etc.). Join with the source
-  dataset by `instance_id` for difficulty/ambiguity fields — the run record
-  itself only carries run-time data.
+- **`<stem>.jsonl`** — rich per-task run records (dialogue history, tool
+  trajectory, the agent's trajectory, timing, submitted SQL per phase, etc.).
+  Join with the source dataset by `instance_id` for difficulty/ambiguity
+  fields — the run record itself only carries run-time data.
 - **`<stem>.csv`** — lightweight, written incrementally (crash-safe). Columns:
-  `instance_id, dataset, database, max_turn, turns_used, phase1_passed,
-  phase1_debug_ran, phase2_passed, phase2_debug_ran, total_reward,
-  exec_error_p1, exec_error_p2, error`.
+  `instance_id, dataset, database, initial_budget, budget_used, turns_used,
+  queries, queries_refused, phase1_passed, phase1_submits, phase2_passed,
+  phase2_submits, total_reward, exec_error_p1, exec_error_p2, stop_reason,
+  bird_agent, asks, lookups_before_first_ask, error`.
 - **`<stem>_adapter.log`** — Auto-Ontology adapter stdout/stderr for the run.
+
+`stop_reason` is `done`, `budget_exhausted`, `agent_<reason>` for the
+episode's own end, or, for the schema-only control, `repeated_sql`,
+`empty_sql`, `ask_unaffordable` or `max_agent_steps`.
 
 Then run analysis on the JSONL:
 
@@ -321,7 +250,8 @@ python scripts/bird_interact/analyze_bird_interact.py results/<stem>/<stem>.json
 This produces (all under `results/<stem>/`, no LLM calls, joins with the
 source dataset for difficulty/ambiguity fields):
 
-- **`<stem>_report.txt`** — full text report (tee'd from stdout).
+- **`<stem>_report.txt`** — full text report (tee'd from stdout), including
+  bird-coin usage by agent.
 - **`<stem>_analysis.json`** — structured version of the same analysis.
 - **`<stem>_charts.png`** / **`<stem>_charts_diag.png`** — score distribution
   and diagnostic charts.
@@ -331,18 +261,18 @@ source dataset for difficulty/ambiguity fields):
 four SR variants (denominator = number of tasks that ran without a hard
 error), each as `n/total (pct%)`:
 
-- `P1 SR (no debug)` — Phase 1 passed on the first try.
-- `P1 SR (+debug)` — Phase 1 passed either on the first try or after the debug retry.
-- `Follow-up SR (no debug)` — Phase 2 passed on the first try (only tasks with a follow-up).
-- `Follow-up SR (+debug)` — Phase 2 passed first try or after debug retry.
+- `P1 SR (first submit)` — Phase 1 passed on its first submission.
+- `P1 SR (any submit)` — Phase 1 passed on any submission.
+- `Follow-up SR (first submit)` — Phase 2 passed on its first submission (tasks without a follow-up count once Phase 1 passed).
+- `Follow-up SR (any submit)` — Phase 2 passed on any submission.
 
 ## Environment variables
 
 | Variable | Used by | Purpose |
 | --- | --- | --- |
-| `BIRD_INTERACT_ADK_DIR` | `start_bird_services.sh`, `eval_bird_interact.py`, `run_bird_interact_cinteract.py` | Overrides the ADK checkout path (default `third_party/BIRD-Interact/BIRD-Interact-ADK`). Not in `.env.example`. |
+| `BIRD_INTERACT_ADK_DIR` | `start_bird_services.sh`, adapter (`server.py`) | Overrides the ADK checkout path (default `third_party/BIRD-Interact/BIRD-Interact-ADK`). Not in `.env.example`. |
 | `START_BIRD_SERVICES_DRY_RUN` | `start_bird_services.sh` | Set to print the command instead of running it. |
-| `AO_BIRD_AGENT` | adapter (`server.py`) | `coordinator` (default) or `unified`: which agent answers an a-Interact task. c-Interact always uses the coordinator. |
+| `BIRD_SCHEMA_ONLY` | adapter (`server.py`) | `1` runs the schema-only control; set by `--schema-only`. |
 
 General prerequisites (Postgres, `.env`, `uv sync`) are covered in the
 top-level [README.md](../../README.md#quickstart) — they apply here too.
@@ -352,38 +282,7 @@ top-level [README.md](../../README.md#quickstart) — they apply here too.
 - **`labor_certification_applications` name-collision bug** — see
   `auto_ontology_eval/bird_interact/known_issues.py`. Fixed by
   `scripts/bird_interact/patches/adk_p1snap_name_collision.patch`, applied automatically (and
-  mandatorily) by `start_bird_services.sh`. If you bypass that script (e.g.
-  `run_bird_interact_cinteract.py`'s manual bootstrap), this bug can silently
-  overwrite a real Phase 1 pass with `reward=0` and mis-grade Phase 2 against
-  Phase 1's solution instead of the follow-up's.
-
-## Work process and solution method
-
-### Clarification
-
-Initially, most failures were due to insufficient clarification. The fix was
-to examine conversation flows to identify which questions users tended not to
-answer, then add guards to catch them — LLM-based guards like a completeness
-check (especially useful for questions with an incompletely specified
-formula), and deterministic guards like flagging 2+ close VDB hits (an
-embedding-distance gap check, not regex).
-
-Eventually, a large majority of remaining failures were categorized as
-SQL-generation failures rather than clarification failures. That drove the
-next debugging stage, handled two ways:
-
-### SQL-generation
-
-- **Error buckets** — use an LLM to compare GT SQL against submitted SQL
-  across hundreds of tasks, producing a short failure reason for each. Cluster
-  those reasons by similarity into failure "buckets," each tagged with how
-  many tasks it affects. That count, combined with how solvable the bucket
-  looked, set the priority for which bugs to address first. Typical fixes
-  were adding a guard, an entry in a prompt, or another line in the debug
-  seed.
-
-- **Outliers** — scan the codebase for non-standard errors, such as timeouts
-  or unusual cases (e.g. the submitted SQL being identical to gold, which
-  pointed to a different class of bug). Example fixes included adding
-  fallback options so a single LLM crash doesn't lose all information for
-  that task.
+  mandatorily) by `start_bird_services.sh`. If you start the ADK services any
+  other way, this bug can silently overwrite a real Phase 1 pass with
+  `reward=0` and mis-grade Phase 2 against Phase 1's solution instead of the
+  follow-up's.

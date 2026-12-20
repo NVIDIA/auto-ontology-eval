@@ -1,4 +1,4 @@
-"""FastAPI service on port 6000 — Bird system agent interface for c-Interact and a-Interact."""
+"""FastAPI service on port 6000 — Bird system agent interface for a-Interact."""
 
 from __future__ import annotations
 
@@ -18,31 +18,14 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-# Load Auto Ontology's .env before importing any auto_ontology.* module — several
-# (e.g. auto_ontology.retrieval.interactive.entity_resolution) read feature-flag env
-# vars (INTERACTIVE, DB_PROBE_*, BIRD_INTERACT, ...) at import time via
-# module-level constants, so this must run first or those flags silently
-# fall back to defaults. Every other Auto Ontology entrypoint
-# (auto_ontology/server/__main__.py,
-# ingestion_service, semantic, alembic) already does this; this adapter is
-# the one process that runs auto_ontology.retrieval code without it, so Auto Ontology/.env was
-# previously never read here.
-#
-# BIRD_INTERACT itself is this repo's own master flag (auto_ontology_eval.env),
-# not Auto Ontology's — Auto Ontology just provides the flags it cascades onto.
+# Load Auto Ontology's .env before importing any auto_ontology.* module: some
+# read feature-flag env vars at import time via module-level constants, so
+# this must run first or those flags silently fall back to defaults.
 from auto_ontology_eval.env import load_env
 
 load_env()
 
-from auto_ontology.retrieval.interactive import (  # noqa: E402
-    AskUserAction,
-    SubmitSQLAction,
-    TurnType,
-    create_session as auto_ontology_create_session,
-    step as auto_ontology_step,
-    apply_user_answer as auto_ontology_apply_user_answer,
-    apply_submit_result as auto_ontology_apply_submit_result,
-)
+from auto_ontology.retrieval import interactive  # noqa: E402
 from . import bird_interact_http as bird_http  # noqa: E402
 from .budget import (  # noqa: E402
     ASK_KEEP,
@@ -54,16 +37,12 @@ from .budget import (  # noqa: E402
     install_budget_refusal_submits_current_sql,
 )
 from .known_issues import is_p1snap_collision  # noqa: E402
-from .schema import install_compact_schema_parser  # noqa: E402
 from . import schema_only  # noqa: E402
 from .session import AdapterSession, get_session, put_session  # noqa: E402
 
-# A refused phase-1 query has to escape SQL execution, or the generator
-# rewrites it until the call times out.
+# A query the budget refuses must reach the agent as a refusal, not as a SQL
+# error to fix.
 install_budget_refusal_submits_current_sql()
-# Some official Full schema files quote SQL keywords (for example
-# ``"CREATE" TABLE``), which Auto Ontology's default compactor does not parse.
-install_compact_schema_parser()
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 # Suppress noisy third-party warnings
@@ -77,48 +56,24 @@ logging.basicConfig(
 # Our adapter logs at INFO; silence uvicorn access noise
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
-logging.getLogger("auto_ontology.retrieval.interactive.clarify").setLevel(logging.DEBUG)
-logging.getLogger("auto_ontology.retrieval.interactive.kb_coverage").setLevel(
-    logging.DEBUG
-)
-logging.getLogger("auto_ontology.retrieval.interactive.entity_resolution").setLevel(
-    logging.DEBUG
-)
-logging.getLogger("auto_ontology.retrieval.interactive.completeness").setLevel(
-    logging.DEBUG
-)
-logging.getLogger("auto_ontology.retrieval.interactive.coordinator").setLevel(
-    logging.INFO
-)
 logging.getLogger("auto_ontology.retrieval.data_access").setLevel(logging.INFO)
 logging.getLogger("auto_ontology.retrieval.text_to_sql").setLevel(logging.INFO)
 logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 logging.getLogger("uvicorn.error").setLevel(logging.WARNING)
 # ─────────────────────────────────────────────────────────────────────────────
 
-_DATA_RETRIEVER = None
-_SEMANTIC_RETRIEVER = None
 _CONNECTORS: dict[str, list] = {}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _DATA_RETRIEVER, _SEMANTIC_RETRIEVER, _CONNECTORS
     if os.getenv("BIRD_SCHEMA_ONLY") == "1":
         async with schema_only.client() as client:
             app.state.schema_model = client
             yield
         return
 
-    from auto_ontology.utils import (
-        get_data_objects_retriever,
-        get_semantic_objects_retriever,
-    )
     from auto_ontology_eval.ingestion.ingest import database_name_for, create_connector
-
-    logger.info("[startup] loading retrievers...")
-    _DATA_RETRIEVER = get_data_objects_retriever()
-    _SEMANTIC_RETRIEVER = get_semantic_objects_retriever()
 
     # CONNECTION_STRINGS is the eval .env (BIRD Dev sqlite). BIRD-Interact
     # Postgres URLs are passed separately so that overlay does not drop them.
@@ -142,26 +97,13 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="BIRD-Interact Auto Ontology Adapter", lifespan=lifespan)
 
 
-# ── c-interact message-text extraction ──────────────────────────────────────
-# These parse the two pieces of question text the c-interact orchestrator
-# only ever sends embedded in free text (orchestrator/cinteract.py in the
-# reference ADK: line 136 for the initial "User Query:" message, line ~157
-# for the Phase 2 follow-up message) — there is no structured field for
-# either at the point they're needed, so this is the earliest point in the
-# adapter (not Auto Ontology) they can be pulled out once and threaded through.
-
-
 def _extract_initial_question(message: str) -> str:
-    """Extract the user question from the Phase 1 orchestrator message."""
+    """Extract the user question from the orchestrator's "User Query:" message.
+
+    Only a fallback: the question normally arrives as ``user_query`` in the
+    init_session state.
+    """
     match = re.search(r"User Query:\s*\n(.*?)(?:\n\n|$)", message, re.DOTALL)
-    return match.group(1).strip() if match else ""
-
-
-def _extract_followup_question(message: str) -> str:
-    """Extract the follow-up question from the Phase 2 orchestrator message."""
-    match = re.search(
-        r"follow-up question:\s*\n\n(.*?)(?:\n\nGenerate|$)", message, re.DOTALL
-    )
     return match.group(1).strip() if match else ""
 
 
@@ -182,38 +124,12 @@ def _with_follow_up_guidance(question: str) -> str:
 
 _MAX_KG_CHILDREN = 5
 
-# Which agent answers an a-Interact task: the step-by-step coordinator, or one
-# budget-aware Auto Ontology episode for the whole task. c-Interact always runs
-# the coordinator.
-_BIRD_AGENTS = ("coordinator", "unified")
+# The only protocol this adapter speaks; the reference orchestrator sends it as
+# the request's mode.
+_MODE = "a-interact"
 
 # The user simulator's reply when it has nothing to parse, a failed call included.
 _USER_SIM_FALLBACK = "I'm not sure I understand your question."
-
-
-def _bird_agent() -> str:
-    agent = os.environ.get("AO_BIRD_AGENT", "").strip().lower() or "coordinator"
-    if agent not in _BIRD_AGENTS:
-        raise ValueError(
-            f"AO_BIRD_AGENT={agent!r}; expected one of {', '.join(_BIRD_AGENTS)}"
-        )
-    return agent
-
-
-def _unified_agent() -> Any:
-    """Auto Ontology's interactive package, for the names the unified agent needs.
-
-    Imported on first use so the coordinator keeps running against an Auto
-    Ontology pin that predates ``run_interactive_task``.
-    """
-    import auto_ontology.retrieval.interactive as interactive
-
-    return interactive
-
-
-# Slack allowed on top of a task's max_turn before /run_session stops looping.
-# Wide enough that only a genuinely stuck coordinator trips it.
-_TURN_CAP_MARGIN = 5
 
 # Root of the (symlinked) BIRD-Interact dataset checkout. children_knowledge is a
 # dataset field the upstream db_environment /knowledge endpoint does not expose to
@@ -335,14 +251,14 @@ def _format_external_kb(
 
 class InitSessionRequest(BaseModel):
     task_id: str
-    mode: str = "c-interact"
+    mode: str = _MODE
     state: Dict[str, Any] = {}
     reset: bool = True
 
 
 class RunSessionRequest(BaseModel):
     task_id: str
-    mode: str = "c-interact"
+    mode: str = _MODE
     message: str
 
 
@@ -373,22 +289,6 @@ def _raise_on_p1snap_collision(turn: int, msg: str) -> None:
     )
 
 
-def _entity_fields(sess: AdapterSession) -> dict[str, list]:
-    auto_ontology = sess.auto_ontology_session
-    return {
-        "unresolved_entities_end": list(
-            getattr(auto_ontology, "persistent_unresolved", [])
-        ),
-        "resolved_entities": list(getattr(auto_ontology, "resolved_persistent", set())),
-        "initial_extracted_entities": list(
-            getattr(auto_ontology, "initial_extracted_entities", [])
-        ),
-        "extracted_entities": list(
-            getattr(auto_ontology, "path_state", {}).get("entities") or []
-        ),
-    }
-
-
 def _record_query(sess: AdapterSession, sql: str, charged: bool) -> None:
     """Log one of Auto Ontology's own queries in the a-Interact trajectory."""
     budget = sess.budget
@@ -410,58 +310,18 @@ def _exec_error(submit_message: str) -> str | None:
     return None
 
 
-async def _next_action(
-    sess: AdapterSession,
-    *,
-    turn_type: TurnType,
-    debug_error: str | None,
-    initial_question: str | None,
-    follow_up_question: str | None,
-) -> AskUserAction | SubmitSQLAction:
-    """Both arms use the same turn limits, grader, simulator and budget ledger."""
-    policy = sess.schema_only
-    if policy is None:
-        return await asyncio.to_thread(
-            auto_ontology_step,
-            sess.auto_ontology_session,
-            turn_type=turn_type,
-            debug_error=debug_error,
-            initial_question=initial_question,
-            follow_up_question=follow_up_question,
-        )
+async def _run_schema_only_session(
+    sess: AdapterSession, req: RunSessionRequest
+) -> dict:
+    """Run a whole schema-only a-Interact task in one call.
 
-    if follow_up_question:
-        policy.follow_up = follow_up_question
-    if not policy.question:
-        policy.question = initial_question or ""
-    asks_left = 0
-    if (
-        not sess.phase1_completed
-        and not sess.clarify_blocked
-        and (sess.budget is not None or turn_type == TurnType.INITIAL)
-    ):
-        asks_left = (
-            sess.budget.affordable_asks(PHASE1_QUERY_FLOOR)
-            if sess.budget
-            else max(0, sess.max_turn - len(sess.dialogue_history) // 2)
-        )
-    tool, text = await policy.decide(
-        app.state.schema_model, sess, asks_left, debug_error
-    )
-    return AskUserAction(text) if tool == "ask_user" else SubmitSQLAction(text)
-
-
-async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -> dict:
-    """Run a whole a-Interact task in one call, as the reference orchestrator expects.
-
-    The orchestrator sends one message and reads back the final state, so the
-    phase sequencing c-Interact's orchestrator does over several calls happens
-    here instead: Phase 1, its debug retries, the user simulator's phase
-    transition, then the follow-up and its retries. The bird-coin budget, not a
-    fixed retry count, decides how many submissions each phase gets. Phase 1
-    queries and asks leave 4 coins in the same wallet. A submission can spend
-    those coins, and phase 2 has no floor. A submission that spends the wallet
-    to zero still ends the task.
+    The control sees only the ADK schema, the question and public grader
+    feedback, under the same grader, simulator and budget ledger as Auto
+    Ontology. Phase 1, its debug retries, the user simulator's phase
+    transition, then the follow-up and its retries all happen here. The
+    bird-coin budget, not a fixed retry count, decides how many submissions
+    each phase gets. Phase 1 asks leave 4 coins for a submission, and phase 2
+    has no floor. A submission that spends the wallet to zero ends the task.
     """
     if sess._seen_first_run_session:
         raise HTTPException(
@@ -471,15 +331,14 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
         )
     sess._seen_first_run_session = True
     budget = sess.budget
-    assert budget is not None
-    auto_ontology = sess.auto_ontology_session
+    policy = sess.schema_only
+    assert budget is not None and policy is not None
+    if not policy.question:
+        policy.question = sess.bird_state.get(
+            "user_query"
+        ) or _extract_initial_question(req.message)
 
-    turn_type = TurnType.INITIAL
-    initial_question = sess.bird_state.get("user_query") or _extract_initial_question(
-        req.message
-    )
     debug_error: str | None = None
-    follow_up_question: str | None = None
     sess.phase = 1
     submitted_this_phase: set[str] = set()
     phase_secs: dict[int, float] = {}
@@ -487,54 +346,19 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
     stop_reason = "max_agent_steps"
 
     for turn in range(1, MAX_AGENT_STEPS + 1):
-        if sess.phase == 1 and sess.schema_only is None:
-            # Auto Ontology asks while its history is under max_clarify_turns.
-            # The count is what the reference budget can still pay: each ask
-            # must leave one submission. A failed user simulator stops that,
-            # because every further ask would be the same empty fallback.
-            asks_left = (
-                0
-                if sess.clarify_blocked
-                else budget.affordable_asks(PHASE1_QUERY_FLOOR)
-            )
-            auto_ontology.max_clarify_turns = (
-                len(auto_ontology.clarify_history) + asks_left
-            )
+        asks_left = (
+            0
+            if sess.phase1_completed or sess.clarify_blocked
+            else budget.affordable_asks(PHASE1_QUERY_FLOOR)
+        )
         t0 = time.time()
-        action = await _next_action(
-            sess,
-            turn_type=turn_type,
-            debug_error=debug_error,
-            initial_question=initial_question,
-            follow_up_question=follow_up_question,
+        tool, text = await policy.decide(
+            app.state.schema_model, sess, asks_left, debug_error
         )
         elapsed = time.time() - t0
-        if isinstance(action, AskUserAction) and sess.clarify_blocked:
-            logger.warning(
-                "[turn %d] ask suppressed after the user simulator failed", turn
-            )
-            auto_ontology.max_clarify_turns = len(auto_ontology.clarify_history)
-            action = await asyncio.to_thread(
-                auto_ontology_step,
-                auto_ontology,
-                turn_type=turn_type,
-                debug_error=debug_error,
-                initial_question=initial_question,
-                follow_up_question=follow_up_question,
-            )
-            if isinstance(action, AskUserAction):
-                stop_reason = "user_sim_failed"
-                logger.error(
-                    "[turn %d] user simulator failed and the agent is still asking",
-                    turn,
-                )
-                break
 
-        if isinstance(action, AskUserAction):
-            ask_reserve = PHASE1_QUERY_FLOOR if sess.phase == 1 else 0.0
-            if not budget.charge("ask_user", reserve=ask_reserve):
-                # Only Auto Ontology's opening output-type question ignores
-                # max_clarify_turns, and the opening budget always covers it.
+        if tool == "ask_user":
+            if not budget.charge("ask_user", reserve=PHASE1_QUERY_FLOOR):
                 stop_reason = "ask_unaffordable"
                 logger.error("[turn %d] ask_user unaffordable — ending task", turn)
                 break
@@ -544,10 +368,10 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
                 elapsed,
                 sess.phase,
                 budget.remaining,
-                action.question,
+                text,
             )
             try:
-                answer = await bird_http.ask_user(req.task_id, action.question)
+                answer = await bird_http.ask_user(req.task_id, text)
             except Exception as e:
                 logger.error("[turn %d] ask_user failed: %r", turn, e)
                 raise HTTPException(
@@ -563,55 +387,36 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
                     "no further asks",
                     turn,
                 )
-            sess.dialogue_history.append({"role": "agent", "content": action.question})
+            sess.dialogue_history.append({"role": "agent", "content": text})
             sess.dialogue_history.append({"role": "user", "content": answer})
             sess.tool_trajectory.append(
                 {
                     "tool": "ask_user",
                     "phase": sess.phase,
-                    "input": {"question": action.question},
+                    "input": {"question": text},
                     "output": {"answer": answer},
                     "budget_after": budget.remaining,
                 }
             )
-            if sess.schema_only is None:
-                await asyncio.to_thread(
-                    auto_ontology_apply_user_answer, auto_ontology, answer
-                )
             continue
 
-        if not isinstance(action, SubmitSQLAction):
-            stop_reason = f"unexpected_action:{type(action).__name__}"
-            logger.warning("[turn %d] unexpected action %s — aborting", turn, action)
-            break
-
-        if not action.sql.strip():
-            recovered_sql = str(
-                getattr(auto_ontology, "path_state", {}).get("sql_code") or ""
-            ).strip()
-            if not recovered_sql:
-                stop_reason = "empty_sql"
-                logger.error(
-                    "[turn %d] P%d generated no SQL; refusing an empty paid submit",
-                    turn,
-                    sess.phase,
-                )
-                break
-            logger.warning(
-                "[turn %d] P%d action SQL was empty; using the last generated SQL",
+        sql = text.strip()
+        if not sql:
+            stop_reason = "empty_sql"
+            logger.error(
+                "[turn %d] P%d generated no SQL; refusing an empty paid submit",
                 turn,
                 sess.phase,
             )
-            action = SubmitSQLAction(recovered_sql)
-
-        if action.sql in submitted_this_phase:
+            break
+        if sql in submitted_this_phase:
             # The grader is deterministic, so a resubmission can only fail again.
             stop_reason = "repeated_sql"
             logger.info(
                 "[turn %d] P%d debug produced an already-failed SQL", turn, sess.phase
             )
             break
-        submitted_this_phase.add(action.sql)
+        submitted_this_phase.add(sql)
         budget.charge("submit_sql")
         logger.info(
             "[turn %d | %.1fs | P%d | budget %.1f] SUBMIT:\n%s",
@@ -619,10 +424,10 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
             elapsed,
             sess.phase,
             budget.remaining,
-            action.sql,
+            sql,
         )
         try:
-            result = await bird_http.submit_sql(req.task_id, action.sql)
+            result = await bird_http.submit_sql(req.task_id, sql)
         except Exception as e:
             logger.error("[turn %d] submit_sql failed: %s", turn, e)
             raise HTTPException(status_code=502, detail=f"submit_sql error: {e}")
@@ -636,13 +441,11 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
             {
                 "tool": "submit_sql",
                 "phase": sess.phase,
-                "input": {"sql": action.sql},
+                "input": {"sql": sql},
                 "output": result,
                 "budget_after": budget.remaining,
             }
         )
-        if sess.schema_only is None:
-            auto_ontology_apply_submit_result(auto_ontology, result)
 
         phase_completed = result.get("phase_completed")
         if phase_completed is not None:
@@ -655,14 +458,9 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
                 stop_reason = "done"
                 break
             await bird_http.phase_transition(req.task_id)
-            for conn in sess.query_connectors:
-                conn.reserve = 0.0
             sess.phase = 2
             submitted_this_phase = set()
-            turn_type = TurnType.FOLLOW_UP
-            follow_up_question = result.get("follow_up_query", "")
-            if sess.schema_only is None:
-                follow_up_question = _with_follow_up_guidance(follow_up_question)
+            policy.follow_up = result.get("follow_up_query", "")
             debug_error = None
         elif phase_completed == 2:
             sess.phase2_completed = True
@@ -670,12 +468,7 @@ async def _run_ainteract_session(sess: AdapterSession, req: RunSessionRequest) -
             stop_reason = "done"
             break
         else:
-            turn_type = TurnType.DEBUG
             debug_error = _exec_error(msg)
-            # Phase 2 pays nothing unless phase 1 passes, so a failed phase-1
-            # submission frees the held coins for the retry.
-            for conn in sess.query_connectors:
-                conn.reserve = 0.0
 
         if budget.exhausted:
             stop_reason = "budget_exhausted"
@@ -736,7 +529,6 @@ def _ainteract_response(
         "bird_agent": sess.agent,
         "coins_by_tool": _coins_by_tool(sess),
         **sess.agent_stats,
-        **_entity_fields(sess),
     }
     return {
         "task_id": req.task_id,
@@ -766,7 +558,6 @@ async def _run_unified_session(sess: AdapterSession, req: RunSessionRequest) -> 
     sess._seen_first_run_session = True
     budget = sess.budget
     assert budget is not None
-    interactive = _unified_agent()
     outcome_for = interactive.SubmitOutcome
     status = interactive.SubmitStatus
     loop = asyncio.get_running_loop()
@@ -949,33 +740,28 @@ def _initial_tools(agent: str) -> tuple[str, ...]:
 
 @app.post("/init_session")
 async def init_session(req: InitSessionRequest):
+    if req.mode != _MODE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"mode={req.mode!r}; this adapter only runs {_MODE!r}.",
+        )
     db_name = req.state.get("db_name", "")
-    budget: Budget | None = None
     control = os.getenv("BIRD_SCHEMA_ONLY") == "1"
-    agent = "schema_only" if control else "coordinator"
-    if req.mode == "a-interact":
-        if not control:
-            try:
-                agent = _bird_agent()
-            except ValueError as e:
-                raise HTTPException(status_code=500, detail=str(e))
-        # Buy the resources each arm receives for free in c-Interact.
-        # Auto Ontology's catalog already contains the column meanings.
-        budget = Budget.start(float(req.state.get("initial_budget", 0.0)))
-        for tool in _initial_tools(agent):
-            budget.charge(tool)
-        try:
+    agent = "schema_only" if control else "unified"
+    # Buy the resources each arm starts with. Auto Ontology's catalog already
+    # contains the column meanings.
+    budget = Budget.start(float(req.state.get("initial_budget", 0.0)))
+    for tool in _initial_tools(agent):
+        budget.charge(tool)
+    try:
+        if control:
             db_schema = await bird_http.get_schema(req.task_id)
-            raw_kb = "[]" if control else await bird_http.get_all_knowledge(req.task_id)
-        except Exception as e:
-            raise HTTPException(
-                status_code=502, detail=f"db_env error: {type(e).__name__}: {e}"
-            )
-        max_turn = budget.affordable_asks(PHASE1_QUERY_FLOOR)
-    else:
-        db_schema = req.state.get("db_schema", "")
-        raw_kb = req.state.get("external_kb", "[]")
-        max_turn = int(req.state.get("max_turn", 5))
+        else:
+            raw_kb = await bird_http.get_all_knowledge(req.task_id)
+    except Exception as e:
+        raise HTTPException(
+            status_code=502, detail=f"db_env error: {type(e).__name__}: {e}"
+        )
     session_id = uuid.uuid4().hex
 
     sess = AdapterSession(
@@ -983,11 +769,16 @@ async def init_session(req: InitSessionRequest):
         mode=req.mode,
         session_id=session_id,
         bird_state=req.state,
-        max_turn=max_turn,
         budget=budget,
         agent=agent,
         db_name=db_name,
     )
+    response = {
+        "task_id": req.task_id,
+        "mode": req.mode,
+        "session_id": session_id,
+        "adk_available": True,
+    }
     if control:
         if not db_schema.strip():
             raise HTTPException(status_code=502, detail="Missing BIRD schema")
@@ -995,97 +786,34 @@ async def init_session(req: InitSessionRequest):
             db_schema, req.state.get("user_query", "")
         )
         put_session(sess)
-        return {
-            "task_id": req.task_id,
-            "mode": req.mode,
-            "session_id": session_id,
-            "adk_available": True,
-        }
+        return response
 
     external_kb, external_kb_children_map = _format_external_kb(raw_kb, db_name)
     connectors = _CONNECTORS.get(db_name, [])
     if not connectors:
         logger.warning("[session] no connector for db=%r", db_name)
+    sess.query_connectors = [
+        MeteredConnector(c, budget, partial(_record_query, sess)) for c in connectors
+    ]
 
-    if budget is not None:
-        connectors = [
-            MeteredConnector(
-                c,
-                budget,
-                partial(_record_query, sess),
-                # The unified agent budgets its own queries from the status
-                # line, so it gets no phase-1 floor.
-                reserve=0.0 if agent == "unified" else PHASE1_QUERY_FLOOR,
-                phase=lambda: sess.phase,
-            )
-            for c in connectors
-        ]
-        sess.query_connectors = connectors
-
-    if agent == "unified":
-        # Its prompt says retrieve is free; the row counts beside similar
-        # tables would be charged as queries.
-        os.environ.setdefault("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "0")
-        # A clipped column meaning (e.g. a JSONB field list) can leave the
-        # model asking the user, at 2 coins, what the catalog already says.
-        os.environ["TEXT_TO_SQL_REACT_CLIP_CATALOG"] = "false"
-        sess.knowledge = _unified_agent().SessionKnowledge.from_formatted(
-            external_kb, external_kb_children_map
-        )
-        put_session(sess)
-        logger.info(
-            "[session] %s | init unified db=%s budget=%.1f/%.1f",
-            req.task_id,
-            db_name,
-            budget.remaining if budget else 0.0,
-            budget.initial if budget else 0.0,
-        )
-        return {
-            "task_id": req.task_id,
-            "mode": req.mode,
-            "session_id": session_id,
-            "adk_available": True,
-        }
-
-    sess.auto_ontology_session = auto_ontology_create_session(
-        session_id=session_id,
-        task_id=req.task_id,
-        db_name=db_name,
-        db_schema=db_schema,
-        external_kb=external_kb,
-        question="",
-        data_retriever=_DATA_RETRIEVER,
-        semantic_retriever=_SEMANTIC_RETRIEVER,
-        connectors=connectors,
-        max_clarify_turns=max_turn,
-        external_kb_children_map=external_kb_children_map,
-        skip_evidence_refinement=True,
-        # BIRD-Interact answers are graded by a result checker, so enable cast
-        # rewriting / numeric type flip on the debug attempt.
-        numeric_type_alignment=True,
-        # The checker compares result columns, so extra or reordered columns fail.
-        shorten_answer=True,
+    # Its prompt says retrieve is free; the row counts beside similar tables
+    # would be charged as queries.
+    os.environ.setdefault("TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS", "0")
+    # A clipped column meaning (e.g. a JSONB field list) can leave the model
+    # asking the user, at 2 coins, what the catalog already says.
+    os.environ["TEXT_TO_SQL_REACT_CLIP_CATALOG"] = "false"
+    sess.knowledge = interactive.SessionKnowledge.from_formatted(
+        external_kb, external_kb_children_map
     )
     put_session(sess)
-    if budget is not None:
-        logger.info(
-            "[session] %s | init db=%s budget=%.1f/%.1f",
-            req.task_id,
-            db_name,
-            budget.remaining,
-            budget.initial,
-        )
-    else:
-        logger.info(
-            "[session] %s | init db=%s max_turn=%d", req.task_id, db_name, max_turn
-        )
-
-    return {
-        "task_id": req.task_id,
-        "mode": req.mode,
-        "session_id": session_id,
-        "adk_available": True,
-    }
+    logger.info(
+        "[session] %s | init unified db=%s budget=%.1f/%.1f",
+        req.task_id,
+        db_name,
+        budget.remaining,
+        budget.initial,
+    )
+    return response
 
 
 @app.post("/run_session")
@@ -1097,248 +825,6 @@ async def run_session(req: RunSessionRequest):
             status_code=404,
             detail=f"No session for task_id={req.task_id!r}. Call /init_session first.",
         )
-
-    if sess.budget is not None and sess.agent == "unified":
-        return await _run_unified_session(sess, req)
-    if sess.budget is not None:
-        return await _run_ainteract_session(sess, req)
-
-    sess._submitted_this_phase = False
-
-    # Classify this request's message once, up front, and reuse the result for
-    # every auto_ontology_step call in this request's loop (mirrors how req.message
-    # itself is reused unchanged across ask_user round-trips within the
-    # loop). The classification itself comes from state the adapter already
-    # holds — never by asking Auto Ontology to pattern-match req.message:
-    #   - first-ever call for this session → INITIAL, with the question text
-    #     extracted from req.message here (the c-interact orchestrator has no
-    #     structured field for it — see _extract_initial_question).
-    #   - otherwise, whatever the *previous* submit_sql response already told
-    #     us about the next turn (see the submit branch below) — DEBUG (with
-    #     its pre-extracted error text) or FOLLOW_UP (with its question text
-    #     extracted from req.message here, same reasoning as INITIAL).
-    debug_error_hint: str | None = None
-    initial_question_hint: str | None = None
-    follow_up_question_hint: str | None = None
-    if not sess._seen_first_run_session:
-        turn_type_hint = TurnType.INITIAL
-        initial_question_hint = _extract_initial_question(req.message)
-    elif sess._next_turn_type == "debug":
-        turn_type_hint = TurnType.DEBUG
-        debug_error_hint = sess._next_debug_error
-    elif sess._next_turn_type == "follow_up":
-        turn_type_hint = TurnType.FOLLOW_UP
-        follow_up_question_hint = _extract_followup_question(req.message)
-    else:
-        # No pending turn to classify — either the task already finished
-        # (phase_completed reached 2) or this session was never submitted
-        # to. Either way this is an unexpected extra call; fail loudly
-        # instead of guessing a turn_type for Auto Ontology.
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"run_session called for task_id={req.task_id!r} with no "
-                "pending turn — the task is already complete or no "
-                "submit_sql call has been made yet for this session."
-            ),
-        )
-
-    turn = 0
-    t_start = time.time()
-
-    # Timing and entity tracking for structured logging
-    t_loop_start = time.time()
-    t_last_ask_user: float | None = None
-    t_submit: float | None = None
-    unresolved_start = list(
-        getattr(sess.auto_ontology_session, "persistent_unresolved", [])
-    )
-
-    # Backstop only: Auto Ontology stops asking once clarify_history reaches
-    # max_clarify_turns, and that history spans the whole session rather than
-    # this one call, so a healthy run never comes near this. Without it, an
-    # Auto Ontology build that keeps returning AskUserAction would issue unbounded
-    # LLM-backed
-    # ask_user calls (120s timeout each) and hold this request open forever.
-    turn_cap = sess.max_turn + _TURN_CAP_MARGIN
-
-    while turn < turn_cap:
-        turn += 1
-        t0 = time.time()
-        action = await _next_action(
-            sess,
-            turn_type=turn_type_hint,
-            debug_error=debug_error_hint,
-            initial_question=initial_question_hint,
-            follow_up_question=follow_up_question_hint,
-        )
-        elapsed = time.time() - t0
-
-        if isinstance(action, AskUserAction):
-            logger.info(
-                "[turn %d | %.1fs] DECISION: ASK\n"
-                "  ┌─ \033[1;35mquestion:\033[0m \033[35m%s\033[0m",
-                turn,
-                elapsed,
-                action.question,
-            )
-            try:
-                answer = await bird_http.ask_user(req.task_id, action.question)
-                logger.info(
-                    "  └─ \033[1;35muser answer:\033[0m \033[35m%s\033[0m", answer
-                )
-            except Exception as e:
-                logger.error("[turn %d] ask_user failed: %r", turn, e)
-                raise HTTPException(
-                    status_code=502, detail=f"ask_user error: {type(e).__name__}: {e}"
-                )
-
-            t_last_ask_user = time.time()
-            sess.dialogue_history.append({"role": "agent", "content": action.question})
-            sess.dialogue_history.append({"role": "user", "content": answer})
-            sess.tool_trajectory.append(
-                {
-                    "tool": "ask_user",
-                    "input": {"question": action.question},
-                    "output": {"answer": answer},
-                }
-            )
-            if sess.schema_only is None:
-                await asyncio.to_thread(
-                    auto_ontology_apply_user_answer, sess.auto_ontology_session, answer
-                )
-            continue
-
-        if isinstance(action, SubmitSQLAction):
-            _auto_ontology = sess.auto_ontology_session
-            _hist_len = len(getattr(_auto_ontology, "clarify_history", []))
-            _max_turns = getattr(_auto_ontology, "max_clarify_turns", "?")
-            logger.info(
-                "[turn %d | %.1fs] DECISION: SUBMIT SQL  (history len=%s/%s)\n"
-                "  ┌─ \033[1msql:\033[0m \033[1;35m%s\033[0m",
-                turn,
-                elapsed,
-                _hist_len,
-                _max_turns,
-                action.sql,
-            )
-            if sess.schema_only and not action.sql:
-                # No submission means no grader-backed debug turn.
-                sess._last_submit_raw = ""
-                sess._next_turn_type = None
-                break
-            try:
-                result = await bird_http.submit_sql(req.task_id, action.sql)
-                reward = float(result.get("reward") or 0.0)
-                phase = result.get("phase_completed")
-                msg = result.get("message", "")
-                logger.info(
-                    "  └─ result: reward=%.2f  phase_completed=%s  msg=%s",
-                    reward,
-                    phase,
-                    msg,
-                )
-            except Exception as e:
-                logger.error("[turn %d] submit_sql failed: %s", turn, e)
-                raise HTTPException(status_code=502, detail=f"submit_sql error: {e}")
-
-            _raise_on_p1snap_collision(turn, msg)
-
-            t_submit = time.time()
-            sess._last_submit_raw = result.get("message", "")
-            sess.total_reward += reward
-            sess.tool_trajectory.append(
-                {
-                    "tool": "submit_sql",
-                    "input": {"sql": action.sql},
-                    "output": result,
-                }
-            )
-
-            phase_completed = result.get("phase_completed")
-            if phase_completed == 1:
-                sess.phase1_completed = True
-            if phase_completed == 2:
-                sess.phase2_completed = True
-                sess.task_done = True
-
-            # Classify what the *next* run_session's message will be from this
-            # submit response itself, instead of leaving it to be re-derived
-            # later by pattern-matching the orchestrator's own next message
-            # (see the turn_type_hint/debug_error_hint block above the loop).
-            if phase_completed == 1:
-                sess._next_turn_type = "follow_up"
-                sess._next_debug_error = None
-            elif phase_completed == 2:
-                # Task is done — no further run_session is expected for this
-                # task, but reset defensively in case one arrives anyway.
-                sess._next_turn_type = None
-                sess._next_debug_error = None
-            else:
-                sess._next_turn_type = "debug"
-                sess._next_debug_error = _exec_error(result.get("message", ""))
-
-            if sess.schema_only is None:
-                auto_ontology_apply_submit_result(sess.auto_ontology_session, result)
-            sess._submitted_this_phase = True
-            break
-
-        logger.warning(
-            "[turn %d] unexpected action type %s — aborting", turn, type(action)
-        )
-        break
-
-    if turn >= turn_cap and not sess._submitted_this_phase:
-        logger.error(
-            "[turn %d] hit the %d-turn cap without a SUBMIT — "
-            "Auto Ontology kept asking "
-            "past max_clarify_turns=%d; returning this turn unsubmitted",
-            turn,
-            turn_cap,
-            sess.max_turn,
-        )
-
-    # Only once the turn has actually run to completion. Setting it before the
-    # loop would make a transient failure (the 502s above) unrecoverable: on
-    # the first call _next_turn_type is still unset, so the orchestrator's
-    # retry of the same turn would fall through to the "no pending turn" 400
-    # instead of being re-classified as INITIAL.
-    sess._seen_first_run_session = True
-
-    logger.info(
-        "[done] %d turns in %.1fs | reward=%.2f",
-        turn,
-        time.time() - t_start,
-        sess.total_reward,
-    )
-
-    # Compute timing breakdown: clarification = time until last ask_user answer;
-    # sql_gen = time from last ask_user (or loop start) until submit_sql.
-    t_clarify_end = t_last_ask_user or t_loop_start
-    timing_clarification_secs = t_clarify_end - t_loop_start
-    timing_sql_gen_secs = (t_submit - t_clarify_end) if t_submit is not None else None
-
-    out_state = {
-        **sess.bird_state,
-        "phase1_completed": sess.phase1_completed,
-        "phase2_completed": sess.phase2_completed,
-        "total_reward": sess.total_reward,
-        "dialogue_history": sess.dialogue_history,
-        "tool_trajectory": sess.tool_trajectory,
-        "_last_submit_raw": sess._last_submit_raw,
-        "_submitted_this_phase": sess._submitted_this_phase,
-        "task_done": sess.task_done,
-        "adk_events": [],
-        # Structured logging fields for the overnight runner
-        "timing_clarification_secs": timing_clarification_secs,
-        "timing_sql_gen_secs": timing_sql_gen_secs,
-        "unresolved_entities_start": unresolved_start,
-        **_entity_fields(sess),
-    }
-    return {
-        "task_id": req.task_id,
-        "mode": req.mode,
-        "session_id": sess.session_id,
-        "state": out_state,
-        "adk_available": True,
-    }
+    if sess.schema_only is not None:
+        return await _run_schema_only_session(sess, req)
+    return await _run_unified_session(sess, req)
