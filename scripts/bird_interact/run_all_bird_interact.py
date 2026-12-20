@@ -5,19 +5,14 @@
 
 """Overnight multi-task BIRD-Interact evaluator for query-category tasks.
 
-Runs all (or a filtered subset of) query-category tasks sequentially through the
-full c-Interact pipeline: init → phase1 [→ phase1 debug] → phase2 [→ phase2 debug].
-With --mode a-interact it runs the a-Interact protocol instead: one
-run_session call per task, in which the adapter spends a bird-coin budget on
-asks and submissions across both phases.
+Runs all (or a filtered subset of) query-category tasks through the a-Interact
+protocol: one run_session call per task, in which the adapter spends a
+bird-coin budget on asks and submissions across both phases.
 
-Mirrors eval_bird_interact.py's per-task flow exactly, but:
-  - Loops over multiple tasks automatically
   - Starts the Auto Ontology adapter ONCE and reuses it across all tasks
   - Writes rich per-task JSONL (run-time data only; join dataset fields by instance_id)
   - Writes a lightweight CSV incrementally (safe on crash)
   - Catches timeouts and errors per task and continues to the next
-  - Exposes per-phase timing and entity resolution data (requires server.py additions)
 
 Prerequisites — the Bird services must already be running:
   :6001  user_simulator
@@ -32,7 +27,7 @@ Usage:
     caffeinate -i uv run python scripts/bird_interact/run_all_bird_interact.py --limit 10 --shuffle
     caffeinate -i uv run python scripts/bird_interact/run_all_bird_interact.py --difficulty challenging
     caffeinate -i uv run python scripts/bird_interact/run_all_bird_interact.py --phase-timeout 1200
-    caffeinate -i uv run python scripts/bird_interact/run_all_bird_interact.py --mode a-interact
+    caffeinate -i uv run python scripts/bird_interact/run_all_bird_interact.py --schema-only
 """
 
 from __future__ import annotations
@@ -52,7 +47,6 @@ from typing import Any
 import httpx
 
 from auto_ontology_eval.bird_interact.harness import (
-    build_debug_message,
     check_health,
     post,
     start_auto_ontology_adapter,
@@ -69,7 +63,7 @@ DB_ENV_URL = "http://127.0.0.1:6002"
 
 PATIENCE = 3
 
-AINTERACT_CSV_COLUMNS = [
+CSV_COLUMNS = [
     "instance_id",
     "dataset",
     "database",
@@ -91,23 +85,6 @@ AINTERACT_CSV_COLUMNS = [
     "lookups_before_first_ask",
     "error",
 ]
-
-CSV_COLUMNS = [
-    "instance_id",
-    "dataset",
-    "database",
-    "max_turn",
-    "turns_used",
-    "phase1_passed",
-    "phase1_debug_ran",
-    "phase2_passed",
-    "phase2_debug_ran",
-    "total_reward",
-    "exec_error_p1",
-    "exec_error_p2",
-    "error",
-]
-
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -203,224 +180,6 @@ def _append_csv(
 # ── Per-task runner ───────────────────────────────────────────────────────────
 
 
-def run_task(
-    task: dict,
-    agent_url: str,
-    phase_timeout: float,
-    dataset_label: str,
-    _current_phase: list | None = None,
-    *,
-    schema_only: bool = False,
-) -> dict[str, Any]:
-    """_current_phase is a single-element list the caller can read to find which
-    phase was active when a TimeoutException fires."""
-    """Run one task through the full c-Interact pipeline and return a result record."""
-    task_id = task["instance_id"]
-    db_name = task["selected_database"]
-    amb_query = task.get("amb_user_query") or task.get("query", "")
-    follow_up = task.get("follow_up") or {}
-    has_follow_up = bool(follow_up.get("sol_sql"))
-
-    n_critical = len(task.get("user_query_ambiguity", {}).get("critical_ambiguity", []))
-    n_knowledge = len(task.get("knowledge_ambiguity", []))
-    max_turn = n_critical + n_knowledge + PATIENCE
-
-    # Base record — filled in as we go; nulls indicate not-reached
-    record: dict[str, Any] = {
-        "instance_id": task_id,
-        "dataset": dataset_label,
-        "database": db_name,
-        "task_start_timestamp": time.time(),
-        "max_turn": max_turn,
-        "turns_used": None,
-        "phase1_passed": False,
-        "phase1_debug_ran": False,
-        "phase2_passed": None,
-        "phase2_debug_ran": False,
-        "total_reward": 0.0,
-        "p1_sql": None,
-        "p1_debug_sql": None,
-        "p2_sql": None,
-        "p2_debug_sql": None,
-        "exec_error_p1": None,
-        "exec_error_p2": None,
-        "dialogue_history": [],
-        "initial_extracted_entities": [],
-        "extracted_entities": [],
-        "unresolved_entities_start": [],
-        "unresolved_entities_end": [],
-        "resolved_entities": [],
-        "timing": {
-            "phase1_clarification_secs": None,
-            "phase1_sql_gen_secs": None,
-            "phase1_debug_total_secs": None,
-            "phase2_sql_gen_secs": None,
-            "phase2_debug_total_secs": None,
-        },
-        "error": None,
-    }
-
-    # ── init_task on :6001 and :6002 ─────────────────────────────────────────
-    payload = {
-        "task_id": task_id,
-        "task_data": {**task, "_interact_mode": "c-interact"},
-    }
-    post(f"{DB_ENV_URL}/init_task", payload)
-    post(f"{USER_SIM_URL}/init_task", payload)
-
-    # ── fetch schema + knowledge from :6002 ──────────────────────────────────
-    db_schema = post(f"{DB_ENV_URL}/schema", {"task_id": task_id}).get("schema", "")
-    external_kb = "[]"
-    if not schema_only:
-        external_kb = post(f"{DB_ENV_URL}/knowledge", {"task_id": task_id}).get(
-            "knowledge", "[]"
-        )
-
-    # ── init_session on Auto Ontology adapter ────────────────────────────────
-    post(
-        f"{agent_url}/init_session",
-        {
-            "task_id": task_id,
-            "mode": "c-interact",
-            "state": {
-                "task_id": task_id,
-                "mode": "c-interact",
-                "db_name": db_name,
-                "db_schema": db_schema,
-                "user_query": amb_query,
-                "external_kb": external_kb,
-                "max_turn": max_turn,
-                "phase_max_turns": max_turn * 3,
-                "model_turns": 0,
-                "tool_trajectory": [],
-                "dialogue_history": [],
-            },
-            "reset": True,
-        },
-    )
-
-    # ── Phase 1 ──────────────────────────────────────────────────────────────
-    if _current_phase is not None:
-        _current_phase[0] = "phase1"
-    phase1_msg = (
-        f"User Query:\n{amb_query}\n\n"
-        f"You have {max_turn} clarification turns. "
-        f"Ask questions with ask_user to resolve ambiguities, "
-        f"then call submit_sql with your final PostgreSQL query."
-    )
-    t0 = time.time()
-    resp = post(
-        f"{agent_url}/run_session",
-        {"task_id": task_id, "mode": "c-interact", "message": phase1_msg},
-        timeout=phase_timeout,
-    )
-    state = resp.get("state", {})
-
-    def submitted_sql(state: dict) -> str | None:
-        # The trajectory spans phases. A missing prediction must never
-        # inherit the previous turn's SQL or earn an extra debug attempt.
-        if schema_only and not state.get("_submitted_this_phase"):
-            return None
-        return _extract_sql(state.get("tool_trajectory", []))
-
-    p1_pass = state.get("phase1_completed", False)
-    record["phase1_passed"] = p1_pass
-    record["total_reward"] = state.get("total_reward", 0.0)
-    record["dialogue_history"] = state.get("dialogue_history", [])
-    record["initial_extracted_entities"] = state.get("initial_extracted_entities", [])
-    record["extracted_entities"] = state.get("extracted_entities", [])
-    record["unresolved_entities_start"] = state.get("unresolved_entities_start", [])
-    record["unresolved_entities_end"] = state.get("unresolved_entities_end", [])
-    record["resolved_entities"] = state.get("resolved_entities", [])
-    record["p1_sql"] = submitted_sql(state)
-    record["exec_error_p1"] = _exec_error(state.get("_last_submit_raw"))
-    record["turns_used"] = len(state.get("dialogue_history", [])) // 2
-    record["timing"]["phase1_clarification_secs"] = state.get(
-        "timing_clarification_secs"
-    )
-    record["timing"]["phase1_sql_gen_secs"] = state.get("timing_sql_gen_secs")
-
-    # ── Phase 1 Debug ─────────────────────────────────────────────────────────
-    if _current_phase is not None:
-        _current_phase[0] = "phase1_debug"
-    if not p1_pass and (not schema_only or record["p1_sql"]):
-        debug_msg = build_debug_message(state.get("_last_submit_raw", ""))
-        t0 = time.time()
-        resp = post(
-            f"{agent_url}/run_session",
-            {"task_id": task_id, "mode": "c-interact", "message": debug_msg},
-            timeout=phase_timeout,
-        )
-        state = resp.get("state", {})
-        p1_pass = state.get("phase1_completed", False)
-        record["phase1_passed"] = p1_pass
-        record["phase1_debug_ran"] = True
-        record["total_reward"] = state.get("total_reward", 0.0)
-        record["p1_debug_sql"] = submitted_sql(state)
-        record["exec_error_p1"] = record["exec_error_p1"] or _exec_error(
-            state.get("_last_submit_raw")
-        )
-        record["timing"]["phase1_debug_total_secs"] = time.time() - t0
-
-    # ── Phase 2 ──────────────────────────────────────────────────────────────
-    if _current_phase is not None:
-        _current_phase[0] = "phase2"
-    if p1_pass and has_follow_up:
-        follow_up_query = follow_up.get("query", "")
-        post(f"{USER_SIM_URL}/phase_transition", {"task_id": task_id}, timeout=30.0)
-
-        fu_msg = (
-            f"Phase 1 is complete. Here is a follow-up question:\n\n{follow_up_query}\n\n"
-            f"Generate the PostgreSQL query and call submit_sql."
-        )
-        t0 = time.time()
-        resp = post(
-            f"{agent_url}/run_session",
-            {"task_id": task_id, "mode": "c-interact", "message": fu_msg},
-            timeout=phase_timeout,
-        )
-        state = resp.get("state", {})
-        p2_pass = state.get("phase2_completed", False)
-        record["phase2_passed"] = p2_pass
-        record["total_reward"] = state.get("total_reward", 0.0)
-        record["p2_sql"] = submitted_sql(state)
-        record["exec_error_p2"] = _exec_error(state.get("_last_submit_raw"))
-        record["timing"]["phase2_sql_gen_secs"] = state.get("timing_sql_gen_secs")
-
-        # ── Phase 2 Debug ─────────────────────────────────────────────────────
-        if _current_phase is not None:
-            _current_phase[0] = "phase2_debug"
-        if not p2_pass and (not schema_only or record["p2_sql"]):
-            debug_msg = build_debug_message(state.get("_last_submit_raw", ""))
-            t0 = time.time()
-            resp = post(
-                f"{agent_url}/run_session",
-                {"task_id": task_id, "mode": "c-interact", "message": debug_msg},
-                timeout=phase_timeout,
-            )
-            state = resp.get("state", {})
-            p2_pass = state.get("phase2_completed", False)
-            record["phase2_passed"] = p2_pass
-            record["phase2_debug_ran"] = True
-            record["total_reward"] = state.get("total_reward", 0.0)
-            record["p2_debug_sql"] = submitted_sql(state)
-            record["exec_error_p2"] = record["exec_error_p2"] or _exec_error(
-                state.get("_last_submit_raw")
-            )
-            record["timing"]["phase2_debug_total_secs"] = time.time() - t0
-
-    elif p1_pass and not has_follow_up:
-        record["phase2_passed"] = None  # N/A
-
-    # ── Cleanup ──────────────────────────────────────────────────────────────
-    try:
-        post(f"{DB_ENV_URL}/cleanup_task", {"task_id": task_id}, timeout=30.0)
-    except Exception:
-        pass
-
-    return record
-
-
 def ainteract_budget(task: dict) -> float:
     """The reference a-interact budget: 6 + 2 * ambiguities + 2 * patience.
 
@@ -462,11 +221,6 @@ def _ainteract_record(task: dict, dataset_label: str) -> dict[str, Any]:
         "agent_trajectory": [],
         "dialogue_history": [],
         "tool_trajectory": [],
-        "initial_extracted_entities": [],
-        "extracted_entities": [],
-        "unresolved_entities_start": [],
-        "unresolved_entities_end": [],
-        "resolved_entities": [],
         "timing": {"phase1_secs": None, "phase2_secs": None},
         "error": None,
     }
@@ -566,7 +320,7 @@ def run_task_ainteract(
             "phase2_submits": len(submits[2]),
             "total_reward": state.get("total_reward", 0.0),
             "stop_reason": state.get("stop_reason"),
-            "bird_agent": state.get("bird_agent", "coordinator"),
+            "bird_agent": state.get("bird_agent"),
             "asks": sum(t["tool"] == "ask_user" for t in trajectory),
             "coins_by_tool": state.get("coins_by_tool", {}),
             "lookups": state.get("agent_lookups", {}),
@@ -574,11 +328,6 @@ def run_task_ainteract(
             "agent_trajectory": state.get("agent_trajectory", []),
             "dialogue_history": state.get("dialogue_history", []),
             "tool_trajectory": trajectory,
-            "initial_extracted_entities": state.get("initial_extracted_entities", []),
-            "extracted_entities": state.get("extracted_entities", []),
-            "unresolved_entities_start": state.get("unresolved_entities_start", []),
-            "unresolved_entities_end": state.get("unresolved_entities_end", []),
-            "resolved_entities": state.get("resolved_entities", []),
             "timing": {
                 "phase1_secs": state.get("timing_phase1_secs"),
                 "phase2_secs": state.get("timing_phase2_secs"),
@@ -613,30 +362,15 @@ def main() -> None:
         help="Path to bird_interact_data_with_gt.jsonl",
     )
     parser.add_argument(
-        "--mode",
-        choices=["c-interact", "a-interact"],
-        default="c-interact",
-        help="Interaction protocol (default: c-interact)",
-    )
-    policy = parser.add_mutually_exclusive_group()
-    policy.add_argument(
         "--schema-only",
         action="store_true",
         help="Use GYM_MODEL with the raw schema and conversation, without Auto Ontology.",
-    )
-    policy.add_argument(
-        "--agent",
-        choices=["coordinator", "unified"],
-        default=None,
-        help="a-Interact agent: the step-by-step coordinator, or one budget-aware "
-        "Auto Ontology episode per task (sets AO_BIRD_AGENT; default: "
-        "AO_BIRD_AGENT, else coordinator)",
     )
     parser.add_argument(
         "--output",
         default=None,
         help="Output file stem (results/<stem>.jsonl + .csv; default: "
-        "cinteract_query_all or ainteract_query_all, per --mode)",
+        "ainteract_query_all, with _schema_only appended for --schema-only)",
     )
     parser.add_argument(
         "--limit", type=int, default=None, help="Max number of tasks to run"
@@ -658,9 +392,9 @@ def main() -> None:
     parser.add_argument(
         "--phase-timeout",
         type=float,
-        default=None,
-        help="Seconds per run_session HTTP call (default: 1800 for a-interact, "
-        "600 for c-interact)",
+        # The reference ainteract.py orchestrator's timeout.
+        default=1800.0,
+        help="Seconds per run_session HTTP call (default: 1800)",
     )
     parser.add_argument(
         "--health-timeout",
@@ -709,15 +443,10 @@ def main() -> None:
         "--limit randomly from the remaining pool (space-separated)",
     )
     args = parser.parse_args()
-    ainteract = args.mode == "a-interact"
-    if args.phase_timeout is None:
-        # Official orchestrators: cinteract.py uses 600s, ainteract.py uses 1800s.
-        args.phase_timeout = 1800.0 if ainteract else 600.0
     if args.output is None:
-        args.output = "ainteract_query_all" if ainteract else "cinteract_query_all"
+        args.output = "ainteract_query_all"
         if args.schema_only:
             args.output += "_schema_only"
-    csv_columns = AINTERACT_CSV_COLUMNS if ainteract else CSV_COLUMNS
 
     agent_url = f"http://127.0.0.1:{args.agent_port}"
     run_dir = RESULTS_DIR / args.output
@@ -769,10 +498,7 @@ def main() -> None:
     if not tasks:
         print("No tasks matched the given filters.", file=sys.stderr)
         sys.exit(1)
-    print(
-        f"\nLoaded {len(tasks)} query-category tasks  "
-        f"(dataset: {dataset_label}, mode: {args.mode})"
-    )
+    print(f"\nLoaded {len(tasks)} query-category tasks  (dataset: {dataset_label})")
     if args.difficulty:
         print(f"  difficulty filter: {args.difficulty}")
     if include_ids:
@@ -805,16 +531,10 @@ def main() -> None:
     adapter = "schema-only" if args.schema_only else "Auto Ontology"
     print(f"\nStarting {adapter} adapter on :{args.agent_port} ...")
     print(f"  (adapter logs → {adapter_log})")
-    # a-Interact charges 2 coins per ask; the output-type question answers
-    # none of the task's ambiguities, so it is off unless .env turns it on.
-    overrides = {"BIRD_SCHEMA_ONLY": "1" if args.schema_only else "0"}
-    if args.agent:
-        overrides["AO_BIRD_AGENT"] = args.agent
     adapter_proc = start_auto_ontology_adapter(
         args.agent_port,
         log_path=adapter_log,
-        env_defaults={"ASK_OUTPUT_TYPE": "false"} if ainteract else None,
-        env_overrides=overrides,
+        env_overrides={"BIRD_SCHEMA_ONLY": "1" if args.schema_only else "0"},
     )
 
     t_run_start = time.time()
@@ -834,157 +554,44 @@ def main() -> None:
 
         def execute_task(
             indexed_task: tuple[int, dict],
-        ) -> tuple[int, dict, int, dict[str, Any]]:
+        ) -> tuple[int, dict, dict[str, Any]]:
             i, task = indexed_task
-            task_id = task["instance_id"]
-            db_name = task["selected_database"]
-            n_critical = len(
-                task.get("user_query_ambiguity", {}).get("critical_ambiguity", [])
+            print(
+                f"[{i}/{len(tasks)}] {task['instance_id']}  "
+                f"db={task['selected_database']}  budget={ainteract_budget(task):.1f}"
             )
-            n_knowledge = len(task.get("knowledge_ambiguity", []))
-            max_turn = n_critical + n_knowledge + PATIENCE
-
-            if ainteract:
-                print(
-                    f"[{i}/{len(tasks)}] {task_id}  db={db_name}  "
-                    f"budget={ainteract_budget(task):.1f}"
-                )
-                try:
-                    record = run_task_ainteract(
-                        task, agent_url, args.phase_timeout, dataset_label
-                    )
-                except Exception as exc:
-                    record = _ainteract_record(task, dataset_label)
-                    if isinstance(exc, httpx.TimeoutException):
-                        record["error"] = (
-                            f"timeout — timed out after {args.phase_timeout:.0f}s"
-                        )
-                    else:
-                        record["error"] = repr(exc)
-                    print(f"  ERROR: {record['error']}")
-                return i, task, max_turn, record
-
-            print(f"[{i}/{len(tasks)}] {task_id}  db={db_name}  max_turn={max_turn}")
-
-            record: dict[str, Any] | None = None
-            _current_phase: list = ["phase1"]
             try:
-                record = run_task(
-                    task,
-                    agent_url,
-                    args.phase_timeout,
-                    dataset_label,
-                    _current_phase,
-                    schema_only=args.schema_only,
+                record = run_task_ainteract(
+                    task, agent_url, args.phase_timeout, dataset_label
                 )
-            except httpx.TimeoutException:
-                phase_hint = _current_phase[0]
-                err_msg = (
-                    f"timeout:{phase_hint} — timed out after {args.phase_timeout:.0f}s"
-                )
-                print(f"  ERROR: {err_msg}")
-                record = {
-                    "instance_id": task_id,
-                    "dataset": dataset_label,
-                    "database": db_name,
-                    "task_start_timestamp": time.time(),
-                    "max_turn": max_turn,
-                    "turns_used": None,
-                    "phase1_passed": False,
-                    "phase1_debug_ran": False,
-                    "phase2_passed": None,
-                    "phase2_debug_ran": False,
-                    "total_reward": 0.0,
-                    "p1_sql": None,
-                    "p1_debug_sql": None,
-                    "p2_sql": None,
-                    "p2_debug_sql": None,
-                    "exec_error_p1": None,
-                    "exec_error_p2": None,
-                    "dialogue_history": [],
-                    "initial_extracted_entities": [],
-                    "extracted_entities": [],
-                    "unresolved_entities_start": [],
-                    "unresolved_entities_end": [],
-                    "resolved_entities": [],
-                    "timing": {
-                        "phase1_clarification_secs": None,
-                        "phase1_sql_gen_secs": None,
-                        "phase1_debug_total_secs": None,
-                        "phase2_sql_gen_secs": None,
-                        "phase2_debug_total_secs": None,
-                    },
-                    "error": err_msg,
-                }
-                # Best-effort cleanup
-                try:
-                    post(
-                        f"{DB_ENV_URL}/cleanup_task", {"task_id": task_id}, timeout=10.0
-                    )
-                except Exception:
-                    pass
             except Exception as exc:
-                err_msg = repr(exc)
-                print(f"  ERROR: {err_msg}")
-                record = {
-                    "instance_id": task_id,
-                    "dataset": dataset_label,
-                    "database": db_name,
-                    "task_start_timestamp": time.time(),
-                    "max_turn": max_turn,
-                    "turns_used": None,
-                    "phase1_passed": False,
-                    "phase1_debug_ran": False,
-                    "phase2_passed": None,
-                    "phase2_debug_ran": False,
-                    "total_reward": 0.0,
-                    "p1_sql": None,
-                    "p1_debug_sql": None,
-                    "p2_sql": None,
-                    "p2_debug_sql": None,
-                    "exec_error_p1": None,
-                    "exec_error_p2": None,
-                    "dialogue_history": [],
-                    "initial_extracted_entities": [],
-                    "extracted_entities": [],
-                    "unresolved_entities_start": [],
-                    "unresolved_entities_end": [],
-                    "resolved_entities": [],
-                    "timing": {
-                        "phase1_clarification_secs": None,
-                        "phase1_sql_gen_secs": None,
-                        "phase1_debug_total_secs": None,
-                        "phase2_sql_gen_secs": None,
-                        "phase2_debug_total_secs": None,
-                    },
-                    "error": err_msg,
-                }
-                try:
-                    post(
-                        f"{DB_ENV_URL}/cleanup_task", {"task_id": task_id}, timeout=10.0
+                record = _ainteract_record(task, dataset_label)
+                if isinstance(exc, httpx.TimeoutException):
+                    record["error"] = (
+                        f"timeout — timed out after {args.phase_timeout:.0f}s"
                     )
-                except Exception:
-                    pass
+                else:
+                    record["error"] = repr(exc)
+                print(f"  ERROR: {record['error']}")
+            return i, task, record
 
-            return i, task, max_turn, record
-
-        def emit_result(result: tuple[int, dict, int, dict[str, Any]]) -> None:
+        def emit_result(result: tuple[int, dict, dict[str, Any]]) -> None:
             nonlocal csv_is_new, n_pass, n_fail, n_error, sum_reward
-            _i, _task, max_turn, record = result
+            _i, _task, record = result
 
             if args.schema_only:
                 record["bird_agent"] = "schema_only"
 
             # Write results immediately (safe on crash)
             _append_jsonl(record, jsonl_path)
-            _append_csv(record, csv_path, write_header=csv_is_new, columns=csv_columns)
+            _append_csv(record, csv_path, write_header=csv_is_new)
             csv_is_new = False
 
             # Terminal summary
             if record["error"]:
                 n_error += 1
                 print(f"  ERROR: {record['error']}  (skipped)")
-            elif ainteract:
+            else:
                 p1 = "PASS" if record["phase1_passed"] else "FAIL"
                 print(
                     f"  Phase 1: {p1}  submits={record['phase1_submits']}  "
@@ -1000,49 +607,6 @@ def main() -> None:
                 )
                 sum_reward += record["total_reward"]
                 if record["phase1_passed"] and record["phase2_passed"] is not False:
-                    n_pass += 1
-                else:
-                    n_fail += 1
-            else:
-                p1 = "PASS" if record["phase1_passed"] else "FAIL"
-                debug_tag = (
-                    " (via debug)"
-                    if record["phase1_debug_ran"] and record["phase1_passed"]
-                    else ""
-                )
-                clarify_t = record["timing"]["phase1_clarification_secs"]
-                sql_t = record["timing"]["phase1_sql_gen_secs"]
-                timing_str = ""
-                if clarify_t is not None and sql_t is not None:
-                    timing_str = f"  clarify={clarify_t:.1f}s  sql={sql_t:.1f}s"
-                elif sql_t is not None:
-                    timing_str = f"  sql={sql_t:.1f}s"
-                turns = record["turns_used"]
-                print(
-                    f"  Phase 1: {p1}{debug_tag}  turns={turns}/{max_turn}{timing_str}"
-                )
-
-                if record["phase2_passed"] is not None:
-                    p2 = "PASS" if record["phase2_passed"] else "FAIL"
-                    p2_debug = (
-                        " (via debug)"
-                        if record["phase2_debug_ran"] and record["phase2_passed"]
-                        else ""
-                    )
-                    p2_sql_t = record["timing"]["phase2_sql_gen_secs"]
-                    p2_t_str = f"  sql={p2_sql_t:.1f}s" if p2_sql_t is not None else ""
-                    print(f"  Phase 2: {p2}{p2_debug}{p2_t_str}")
-                elif record["phase1_passed"]:
-                    print("  Phase 2: N/A (no follow-up)")
-                else:
-                    print("  Phase 2: skipped (phase 1 failed)")
-
-                print(f"  reward={record['total_reward']:.2f}")
-                sum_reward += record["total_reward"]
-
-                if record["phase1_passed"] and (
-                    record["phase2_passed"] is None or record["phase2_passed"]
-                ):
                     n_pass += 1
                 else:
                     n_fail += 1

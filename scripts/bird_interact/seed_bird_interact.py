@@ -9,7 +9,7 @@ env only — the upstream repo no longer ships task data as git paths) into
 third_party/BIRD-Interact/, downloads the requested variant's task data from
 its HuggingFace dataset repo (birdsql/bird-interact-<variant>), and prepares
 datasets/bird_interact[_full]/ for use with the Auto Ontology adapter and
-run_bird_interact_cinteract.py.
+run_all_bird_interact.py.
 
 Layout after running this script (example: --dataset lite)::
 
@@ -120,7 +120,7 @@ The seeder copies it to:
 
     datasets/bird_interact{"_full" if variant == "full" else ""}/bird_interact_data_with_gt.jsonl
 
-That path is what scripts/bird_interact/run_bird_interact_cinteract.py reads by default.
+That path is what scripts/bird_interact/run_all_bird_interact.py reads by default.
 
 ## Without GT
 
@@ -683,10 +683,11 @@ def _print_summary(variant: str, manifest: dict) -> None:
     print()
     print("  uv run python scripts/bird_interact/setup_pg_wrappers.py")
     print()
-    print("Then run the c-Interact evaluation:")
+    print("Start the ADK services, then run the a-Interact evaluation:")
     print()
+    print("  scripts/bird_interact/start_bird_services.sh")
     print(
-        f"  python scripts/bird_interact/run_bird_interact_cinteract.py --data {combined}"
+        f"  uv run python scripts/bird_interact/run_all_bird_interact.py --data {combined}"
     )
     print()
 

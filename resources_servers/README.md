@@ -260,11 +260,11 @@ prompt would be absurd.
 
 **`bird_interact` is deliberately absent.** It is a multi-turn benchmark: JSONL
 rather than a JSON array, `sol_sql` lists instead of a single `SQL`, `follow_up`
-turns, test cases, and a user-simulation loop driven by the c-Interact
+turns, test cases, and a user-simulation loop driven by the a-Interact
 orchestrator. Both arms here are single-shot by construction — the control gets
 one prompt and the Auto-Ontology arm runs one `stream_agent_response` to completion — so
 representing it would mean a new multi-turn environment, not a registry entry.
-Use `scripts/bird_interact/run_bird_interact_cinteract.py` for that benchmark.
+Use `scripts/bird_interact/run_all_bird_interact.py` for that benchmark.
 
 ## Keeping the arms comparable
 
