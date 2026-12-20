@@ -235,7 +235,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "auto-ontology-server", git = "https://github.com/NVIDIA/auto-ontology.git?rev=8bb47f29a3d15696350af9fe6db515999c7e1366" },
+    { name = "auto-ontology-server", git = "https://github.com/NVIDIA/auto-ontology.git?rev=2c485bedaf3efd1b0f73eb12bb3472c9a720bae0" },
     { name = "datasets", specifier = ">=5.0.1" },
     { name = "huggingface-hub", specifier = ">=1.28.0" },
     { name = "matplotlib", specifier = ">=3.11.1" },
@@ -251,8 +251,8 @@ dev = [
 
 [[package]]
 name = "auto-ontology-server"
-version = "1.4.0"
-source = { git = "https://github.com/NVIDIA/auto-ontology.git?rev=8bb47f29a3d15696350af9fe6db515999c7e1366#8bb47f29a3d15696350af9fe6db515999c7e1366" }
+version = "1.5.0"
+source = { git = "https://github.com/NVIDIA/auto-ontology.git?rev=2c485bedaf3efd1b0f73eb12bb3472c9a720bae0#2c485bedaf3efd1b0f73eb12bb3472c9a720bae0" }
 dependencies = [
     { name = "alembic" },
     { name = "apache-ossie-nvidia-auto-ontology" },
