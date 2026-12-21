@@ -93,6 +93,45 @@ def _parse_if_string(val: Any, default_type: type = list) -> Any:
     return val
 
 
+_MAX_VALUE_EXAMPLES = 5
+
+
+def _example_list(examples: Any) -> list[str] | None:
+    """Up to five sample values, or None when the column has none."""
+    if examples is None:
+        return None
+    raw = examples if isinstance(examples, list) else [examples]
+    values: list[str] = []
+    for value in raw:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text or text.lower() == "nan":
+            continue
+        values.append(text)
+        if len(values) >= _MAX_VALUE_EXAMPLES:
+            break
+    return values or None
+
+
+def _value_examples_by_column(
+    column_names: list[Any], example_columns: Any
+) -> list[list[str] | None]:
+    """Sample values aligned with *column_names*.
+
+    ``beaver-table`` stores ``example_columns`` as a list of value lists in
+    the same order as ``column_names``. A name-keyed dict is accepted too.
+    """
+    parsed = _parse_if_string(example_columns, list)
+    if isinstance(parsed, dict):
+        return [_example_list(parsed.get(name)) for name in column_names]
+    if isinstance(parsed, list):
+        aligned = list(parsed[: len(column_names)])
+        aligned += [None] * (len(column_names) - len(aligned))
+        return [_example_list(item) for item in aligned]
+    return [None] * len(column_names)
+
+
 def _evidence_from_domain_knowledge(domain_knowledge: Any) -> str:
     items = _parse_if_string(domain_knowledge, list)
     if not isinstance(items, list):
@@ -163,27 +202,17 @@ def _write_metadata_from_tables(dest: Path, db_ids: set[str]) -> None:
             if not table_name:
                 continue
             column_names = _parse_if_string(entry.get("column_names"), list)
-            example_columns = _parse_if_string(entry.get("example_columns"), dict)
-            columns = []
-            for name in column_names:
-                examples = (
-                    example_columns.get(name)
-                    if isinstance(example_columns, dict)
-                    else None
-                )
-                if isinstance(examples, list):
-                    value_examples = [str(v) for v in examples[:5]]
-                elif examples is None:
-                    value_examples = None
-                else:
-                    value_examples = [str(examples)]
-                columns.append(
-                    {
-                        "name": str(name),
-                        "description": "",
-                        "value_examples": value_examples,
-                    }
-                )
+            value_examples = _value_examples_by_column(
+                column_names, entry.get("example_columns")
+            )
+            columns = [
+                {
+                    "name": str(name),
+                    "description": "",
+                    "value_examples": examples,
+                }
+                for name, examples in zip(column_names, value_examples, strict=True)
+            ]
             metadata[table_name] = {"description": "", "columns": columns}
         db_dir = dest / db_id
         db_dir.mkdir(parents=True, exist_ok=True)

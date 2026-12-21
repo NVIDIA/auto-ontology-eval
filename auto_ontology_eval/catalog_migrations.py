@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
+import tempfile
+import time
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -47,22 +50,48 @@ def installed_commit() -> tuple[str, str]:
     return info["url"], commit
 
 
-def fetch_migrations(url: str, commit: str) -> Path:
-    """Check out only ``alembic/`` and ``alembic.ini`` at *commit*; reuse it if present."""
-    dest = CACHE / commit
-    if (dest / "alembic.ini").is_file():
-        return dest
-
+def _checkout(url: str, commit: str, dest: Path) -> None:
     def git(*args: str) -> None:
         subprocess.run(["git", "-C", str(dest), *args], check=True)
 
-    logger.info("Downloading Auto Ontology %s migrations into %s", commit[:12], dest)
-    dest.mkdir(parents=True, exist_ok=True)
     git("init", "-q")
     git("sparse-checkout", "set", "--no-cone", "/alembic/", "/alembic.ini")
     git("fetch", "-q", "--depth=1", "--filter=blob:none", url, commit)
     git("checkout", "-q", "FETCH_HEAD")
-    return dest
+
+
+def fetch_migrations(url: str, commit: str, attempts: int = 3) -> Path:
+    """Check out only ``alembic/`` and ``alembic.ini`` at *commit*; reuse it if present.
+
+    Each attempt checks out into a fresh staging directory that is renamed into
+    place only once complete, so a dropped connection never leaves a partial
+    cache behind.
+    """
+    dest = CACHE / commit
+    if (dest / "alembic.ini").is_file():
+        return dest
+
+    logger.info("Downloading Auto Ontology %s migrations into %s", commit[:12], dest)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    for attempt in range(1, attempts + 1):
+        staging = Path(tempfile.mkdtemp(prefix=f".{commit}.", dir=CACHE))
+        try:
+            _checkout(url, commit, staging)
+        except subprocess.CalledProcessError:
+            shutil.rmtree(staging, ignore_errors=True)
+            if attempt == attempts:
+                raise
+            logger.warning(
+                "Fetching migrations failed (attempt %d/%d); retrying",
+                attempt,
+                attempts,
+            )
+            time.sleep(2 * attempt)
+            continue
+        shutil.rmtree(dest, ignore_errors=True)
+        staging.rename(dest)
+        return dest
+    raise AssertionError("unreachable")
 
 
 def ensure_current() -> None:
