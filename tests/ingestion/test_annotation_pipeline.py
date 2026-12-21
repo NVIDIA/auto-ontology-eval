@@ -50,43 +50,54 @@ class AnnotationPipelineTest(unittest.TestCase):
         compile_semantic.side_effect = lambda db: events.append(("compile", db))
 
         @contextlib.contextmanager
-        def flags_off(keys):
-            events.append(("off", keys))
+        def flags_set(flags):
+            events.append(("set", flags))
             yield
             events.append("restored")
 
         with (
             patch.object(semantic, "apply_saved_descriptions"),
-            patch.object(semantic, "flags_stored_off", flags_off),
+            patch.object(semantic, "flags_stored", flags_set),
         ):
             semantic.run_semantic(
                 "alien", benchmark_name="bird_interact", probe_sample_values=False
             )
         self.assertEqual(
             events,
-            [("off", semantic.SAMPLE_VALUE_FLAGS), ("compile", "alien"), "restored"],
+            [("set", semantic.NO_SAMPLE_VALUE_FLAGS), ("compile", "alien"), "restored"],
         )
-        self.assertIn("columns_sample_values_enabled", semantic.SAMPLE_VALUE_FLAGS)
-        self.assertIn("distinct_value_probing_enabled", semantic.SAMPLE_VALUE_FLAGS)
+        flags = semantic.NO_SAMPLE_VALUE_FLAGS
+        self.assertIs(flags["columns_sample_values_enabled"], False)
+        self.assertIs(flags["distinct_value_probing_enabled"], False)
+        self.assertIs(flags["description_sample_values_enabled"], True)
 
-    def test_flags_turned_off_through_env_without_configurations_table(self) -> None:
+    def test_flags_set_through_env_without_configurations_table(self) -> None:
         """Without the frontend there is no table; the env must carry the flags."""
         semantic, _ = self._semantic_module()
         conn = MagicMock()
         conn.execute.return_value.fetchone.return_value = (False,)
         connect = MagicMock()
         connect.return_value.__enter__.return_value = conn
-        keys = ("columns_sample_values_enabled", "data_profiling_enabled")
+        flags = {
+            "columns_sample_values_enabled": False,
+            "data_profiling_enabled": False,
+            "description_sample_values_enabled": True,
+        }
         with (
             patch.object(semantic.psycopg, "connect", connect),
             patch.object(semantic, "get_postgres_connection_string"),
             patch.dict(os.environ, {"DATA_PROFILING_ENABLED": "true"}),
         ):
             os.environ.pop("COLUMNS_SAMPLE_VALUES_ENABLED", None)
-            with semantic.flags_stored_off(keys):
+            os.environ.pop("DESCRIPTION_SAMPLE_VALUES_ENABLED", None)
+            with semantic.flags_stored(flags):
                 self.assertEqual(os.environ["COLUMNS_SAMPLE_VALUES_ENABLED"], "false")
                 self.assertEqual(os.environ["DATA_PROFILING_ENABLED"], "false")
+                self.assertEqual(
+                    os.environ["DESCRIPTION_SAMPLE_VALUES_ENABLED"], "true"
+                )
             self.assertNotIn("COLUMNS_SAMPLE_VALUES_ENABLED", os.environ)
+            self.assertNotIn("DESCRIPTION_SAMPLE_VALUES_ENABLED", os.environ)
             self.assertEqual(os.environ["DATA_PROFILING_ENABLED"], "true")
         conn.execute.assert_called_once()
         conn.commit.assert_not_called()
