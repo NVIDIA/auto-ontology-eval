@@ -4,8 +4,10 @@ import contextlib
 import importlib
 import os
 import sys
+import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import main
@@ -164,25 +166,63 @@ class AnnotationPipelineTest(unittest.TestCase):
             "california_schools", "bird", probe_sample_values=probe
         )
 
-    def test_main_skips_sample_values_only_for_bird_interact(self) -> None:
+    def test_main_leaves_sample_values_to_the_compile(self) -> None:
+        with patch.object(main, "stage_semantic") as stage_semantic:
+            main.main(
+                [
+                    "--database-name",
+                    "bird_interact_full",
+                    "--skip-migrate",
+                    "--skip-ingest",
+                    "--skip-eval",
+                ]
+            )
+        stage_semantic.assert_called_once_with("bird_interact_full")
+
+    def test_sample_values_are_skipped_only_for_bird_interact(self) -> None:
+        semantic, _ = self._semantic_module()
         expected = {"bird": True, "bird_interact": False, "bird_interact_full": False}
-        for database_name, probe in expected.items():
-            with (
-                self.subTest(database_name=database_name),
-                patch.object(main, "stage_semantic") as stage_semantic,
-            ):
-                main.main(
-                    [
-                        "--database-name",
-                        database_name,
-                        "--skip-migrate",
-                        "--skip-ingest",
-                        "--skip-eval",
-                    ]
+        for benchmark, probe in expected.items():
+            with self.subTest(benchmark=benchmark):
+                self.assertIs(
+                    semantic.samples_source_values("any_db", benchmark), probe
                 )
-                stage_semantic.assert_called_once_with(
-                    database_name, probe_sample_values=probe
+
+    def test_without_a_benchmark_the_dataset_folder_decides(self) -> None:
+        semantic, _ = self._semantic_module()
+        with tempfile.TemporaryDirectory() as root:
+            datasets = Path(root, "datasets")
+            (datasets / "bird_interact_full" / "archeology_scan").mkdir(parents=True)
+            (datasets / "bird" / "dev" / "card_games").mkdir(parents=True)
+            with patch.object(semantic, "REPO_ROOT", Path(root)):
+                self.assertEqual(
+                    semantic.benchmarks_holding("archeology_scan"),
+                    {"bird_interact_full"},
                 )
+                self.assertEqual(semantic.benchmarks_holding("card_games"), {"bird"})
+                self.assertFalse(
+                    semantic.samples_source_values("archeology_scan", None)
+                )
+                self.assertTrue(semantic.samples_source_values("card_games", None))
+                self.assertTrue(semantic.samples_source_values("unknown", None))
+
+    def test_semantic_compile_infers_skipping_sample_values(self) -> None:
+        semantic, compile_semantic = self._semantic_module()
+
+        @contextlib.contextmanager
+        def flags_set(flags):
+            yield
+
+        with (
+            patch.object(semantic, "apply_saved_descriptions"),
+            patch.object(
+                semantic, "flags_stored", MagicMock(wraps=flags_set)
+            ) as stored,
+        ):
+            semantic.run_semantic("archeology_scan", "bird_interact_full")
+            semantic.run_semantic("california_schools", "bird")
+        stored.assert_called_once_with(semantic.NO_SAMPLE_VALUE_FLAGS)
+        self.assertEqual(compile_semantic.call_count, 2)
 
 
 if __name__ == "__main__":

@@ -46,15 +46,47 @@ from auto_ontology.semantic.compile import run_semantic_compilation  # noqa: E40
 from auto_ontology_eval.ingestion.enrich_graph import (  # noqa: E402
     apply_saved_descriptions,
 )
+from auto_ontology_eval.paths import DATASETS_DIR, REPO_ROOT  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+#: Benchmarks that charge for every source query: their compile stores
+#: :data:`NO_SAMPLE_VALUE_FLAGS` rather than sample or probe source values.
+NO_SAMPLE_VALUE_BENCHMARKS = frozenset({"bird_interact", "bird_interact_full"})
+
+
+def benchmarks_holding(database_name: str) -> set[str]:
+    """The benchmarks whose dataset folder holds a folder for *database_name*.
+
+    Both multi-database layouts count: ``datasets/<benchmark>/<database>/`` and
+    ``datasets/<benchmark>/dev/<database>/``.
+    """
+    root = REPO_ROOT / DATASETS_DIR
+    found = {p.parent.name for p in root.glob(f"*/{database_name}") if p.is_dir()}
+    found |= {
+        p.parent.parent.name for p in root.glob(f"*/dev/{database_name}") if p.is_dir()
+    }
+    return found
+
+
+def samples_source_values(database_name: str, benchmark_name: str | None) -> bool:
+    """Whether compiling *database_name* may sample and probe source values.
+
+    Decided by *benchmark_name* when given, otherwise by the benchmarks whose
+    dataset folder holds the database (:func:`benchmarks_holding`), so a compile
+    run without ``--benchmark-name`` still leaves a BIRD-Interact source alone.
+    """
+    benchmarks = (
+        {benchmark_name} if benchmark_name else benchmarks_holding(database_name)
+    )
+    return not benchmarks & NO_SAMPLE_VALUE_BENCHMARKS
 
 
 def run_semantic(
     database_name: str,
     benchmark_name: str | None = None,
     *,
-    probe_sample_values: bool = True,
+    probe_sample_values: bool | None = None,
 ) -> int:
     """Compile the semantic layer for ``database_name`` in-process.
 
@@ -78,9 +110,18 @@ def run_semantic(
     stored, so no source value is sampled or probed, for a benchmark that
     charges for every source query (BIRD-Interact): sample values are taken
     from the column descriptions instead. Semantic FKs are still inferred. The
-    flags are put back once the compile ends.
+    flags are put back once the compile ends. Left ``None`` it is inferred
+    from the benchmark (:func:`samples_source_values`).
     """
     logger.info("Compiling semantic layer for %s", database_name)
+    if probe_sample_values is None:
+        probe_sample_values = samples_source_values(database_name, benchmark_name)
+        if not probe_sample_values:
+            logger.info(
+                "%s belongs to %s — compiling without sampling source values",
+                database_name,
+                benchmark_name or ", ".join(sorted(benchmarks_holding(database_name))),
+            )
     if probe_sample_values:
         result = run_semantic_compilation(database_name)
     else:
@@ -215,9 +256,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-sample-values",
         dest="probe_sample_values",
-        action="store_false",
+        action="store_const",
+        const=False,
+        default=None,
         help="Compile without sampling or probing source values, taking sample "
-        "values from column descriptions instead (BIRD-Interact).",
+        "values from column descriptions instead. The default for a "
+        "BIRD-Interact database, which is recognised by --benchmark-name or by "
+        "its folder under datasets/.",
     )
     return parser.parse_args(argv)
 

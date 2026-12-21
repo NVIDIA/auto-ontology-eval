@@ -144,13 +144,13 @@ def stage_ingest(benchmark_name: str, *, reset: bool = True) -> None:
         run_ingest(connection_string, benchmark_name, reset=reset)
 
 
-#: Benchmarks that charge for every source query: their compile stores the
-#: sample-value flags off rather than sample or probe source values.
-NO_SAMPLE_VALUE_BENCHMARKS = frozenset({"bird_interact", "bird_interact_full"})
-
-
-def stage_semantic(benchmark_name: str, *, probe_sample_values: bool = True) -> None:
+def stage_semantic(
+    benchmark_name: str, *, probe_sample_values: bool | None = None
+) -> None:
     """Compile semantic layers and apply this benchmark's saved descriptions.
+
+    *probe_sample_values* left ``None`` is decided per benchmark by
+    :func:`auto_ontology_eval.ingestion.semantic.samples_source_values`.
 
     Compilation is keyed by the *connector's* database name, which is what the
     ingest stage wrote onto the graph. That differs from the dataset folder name
@@ -908,10 +908,7 @@ def main(argv: list[str] | None = None) -> None:
         stage_ingest(database_name, reset=not args.no_reset)
 
     if not args.skip_semantic:
-        stage_semantic(
-            database_name,
-            probe_sample_values=database_name not in NO_SAMPLE_VALUE_BENCHMARKS,
-        )
+        stage_semantic(database_name)
 
     if not args.skip_eval:
         stage_benchmark(
