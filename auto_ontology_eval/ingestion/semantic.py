@@ -23,6 +23,7 @@ See :mod:`auto_ontology_eval.ingestion.enrich_graph`.
 from __future__ import annotations
 
 import argparse
+import glob
 import logging
 import os
 from collections.abc import Iterator
@@ -46,15 +47,55 @@ from auto_ontology.semantic.compile import run_semantic_compilation  # noqa: E40
 from auto_ontology_eval.ingestion.enrich_graph import (  # noqa: E402
     apply_saved_descriptions,
 )
+from auto_ontology_eval.paths import DATASETS_DIR, REPO_ROOT  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+#: Benchmarks that charge for every source query: their compile stores
+#: :data:`NO_SAMPLE_VALUE_FLAGS` rather than sample or probe source values.
+NO_SAMPLE_VALUE_BENCHMARKS = frozenset({"bird_interact", "bird_interact_full"})
+
+
+def benchmarks_holding(database_name: str) -> set[str]:
+    """The benchmarks whose dataset folder holds a folder for *database_name*.
+
+    Both multi-database layouts count: ``datasets/<benchmark>/<database>/`` and
+    ``datasets/<benchmark>/dev/<database>/``.
+    """
+    root = REPO_ROOT / DATASETS_DIR
+    name = glob.escape(database_name)
+    found = {p.parent.name for p in root.glob(f"*/{name}") if p.is_dir()}
+    found |= {p.parent.parent.name for p in root.glob(f"*/dev/{name}") if p.is_dir()}
+    return found
+
+
+def benchmarks_for(database_name: str, benchmark_name: str | None) -> set[str]:
+    """The benchmarks *database_name* is compiled for.
+
+    *benchmark_name* when given, otherwise the benchmarks whose dataset folder
+    holds the database (:func:`benchmarks_holding`).
+    """
+    if benchmark_name:
+        return {benchmark_name}
+    return benchmarks_holding(database_name)
+
+
+def samples_source_values(database_name: str, benchmark_name: str | None) -> bool:
+    """Whether compiling *database_name* may sample and probe source values.
+
+    False when any of :func:`benchmarks_for` is a BIRD-Interact benchmark, so a
+    compile run without ``--benchmark-name`` still leaves its source alone.
+    """
+    return not benchmarks_for(database_name, benchmark_name) & (
+        NO_SAMPLE_VALUE_BENCHMARKS
+    )
 
 
 def run_semantic(
     database_name: str,
     benchmark_name: str | None = None,
     *,
-    probe_sample_values: bool = True,
+    probe_sample_values: bool | None = None,
 ) -> int:
     """Compile the semantic layer for ``database_name`` in-process.
 
@@ -74,16 +115,42 @@ def run_semantic(
     When *benchmark_name* is omitted, annotation resolution searches every
     benchmark folder for a matching saved description set.
 
-    *probe_sample_values* False compiles with :data:`SAMPLE_VALUE_FLAGS`
-    stored off, so no source value is sampled or probed, for a benchmark that
-    charges for every source query (BIRD-Interact). Semantic FKs are still
-    inferred. The flags are put back once the compile ends.
+    *probe_sample_values* False compiles with :data:`NO_SAMPLE_VALUE_FLAGS`
+    stored, so no source value is sampled or probed, for a benchmark that
+    charges for every source query (BIRD-Interact): sample values are taken
+    from the column descriptions instead. Semantic FKs are still inferred. The
+    flags are put back once the compile ends. Left ``None`` it is inferred
+    from the benchmark (:func:`benchmarks_for`), with a warning when nothing
+    identifies one, since the compile then samples the source.
+
+    The compile also removes the ``Possible values: …`` passages it turns into
+    sample values from ``Column.description``. A saved description set applied
+    afterwards writes its own text back, passages included; BIRD-Interact has
+    no saved set, so its descriptions stay stripped.
     """
     logger.info("Compiling semantic layer for %s", database_name)
+    if probe_sample_values is None:
+        benchmarks = benchmarks_for(database_name, benchmark_name)
+        skipped_for = sorted(benchmarks & NO_SAMPLE_VALUE_BENCHMARKS)
+        probe_sample_values = not skipped_for
+        if skipped_for:
+            logger.info(
+                "%s belongs to %s — compiling without sampling source values",
+                database_name,
+                ", ".join(skipped_for),
+            )
+        elif not benchmarks:
+            logger.warning(
+                "No benchmark given and no datasets/<benchmark>/%s folder found — "
+                "compiling %s with source sampling. Pass --benchmark-name or "
+                "--no-sample-values if its source charges for queries.",
+                database_name,
+                database_name,
+            )
     if probe_sample_values:
         result = run_semantic_compilation(database_name)
     else:
-        with flags_stored_off(SAMPLE_VALUE_FLAGS):
+        with flags_stored(NO_SAMPLE_VALUE_FLAGS):
             result = run_semantic_compilation(database_name)
     apply_saved_descriptions(database_name, benchmark_name)
     return result
@@ -99,23 +166,35 @@ SAMPLE_VALUE_FLAGS = (
     "semantic_fk_validation_enabled",
 )
 
+#: What a compile that sends the source nothing stores: every
+#: :data:`SAMPLE_VALUE_FLAGS` off, and sample values taken from the values the
+#: column descriptions list (``Possible values: …``) instead.
+NO_SAMPLE_VALUE_FLAGS: dict[str, bool] = {
+    **dict.fromkeys(SAMPLE_VALUE_FLAGS, False),
+    "description_sample_values_enabled": True,
+}
+
 
 @contextmanager
-def flags_stored_off(keys: tuple[str, ...]) -> Iterator[None]:
-    """Turn each of *keys* off in Auto Ontology for the duration of the block.
+def flags_stored(flags: dict[str, bool]) -> Iterator[None]:
+    """Turn each of *flags* on or off in Auto Ontology for the duration of the block.
 
-    Each key's env var (its upper-cased name) is set to ``"false"``, which
-    decides the flag when Postgres holds no row — including deployments without
-    the frontend, where the ``configurations`` table does not exist. Where the
-    table exists a stored ``"false"`` is written too, since a stored value wins
+    Each key's env var (its upper-cased name) is set to ``"true"``/``"false"``,
+    which decides the flag when Postgres holds no row — including deployments
+    without the frontend, where the ``configurations`` table does not exist.
+    Where the table exists the value is stored too, since a stored value wins
     over the environment, as the Settings page's toggles do. On exit each env
     var and row gets back the value it had, or is removed if it had none.
     """
-    previous_env = {key: os.environ.get(key.upper()) for key in keys}
-    os.environ.update({key.upper(): "false" for key in keys})
+    values = {key: "true" if on else "false" for key, on in flags.items()}
+    previous_env = {key: os.environ.get(key.upper()) for key in values}
+    os.environ.update({key.upper(): value for key, value in values.items()})
     try:
-        with _rows_stored_off(keys):
-            logger.info("Turned off for this compile: %s", ", ".join(keys))
+        with _rows_stored(values):
+            logger.info(
+                "Set for this compile: %s",
+                ", ".join(f"{key}={value}" for key, value in values.items()),
+            )
             yield
     finally:
         for key, value in previous_env.items():
@@ -126,9 +205,10 @@ def flags_stored_off(keys: tuple[str, ...]) -> Iterator[None]:
 
 
 @contextmanager
-def _rows_stored_off(keys: tuple[str, ...]) -> Iterator[None]:
-    """Store each of *keys* as ``"false"`` in ``configurations``, if it exists."""
+def _rows_stored(values: dict[str, str]) -> Iterator[None]:
+    """Store each of *values* in ``configurations``, if it exists."""
     table = f"{FRONTEND_SCHEMA}.configurations"
+    keys = list(values)
     with psycopg.connect(get_postgres_connection_string()) as conn:
         (exists,) = conn.execute(
             "SELECT to_regclass(%s) IS NOT NULL", (table,)
@@ -137,18 +217,19 @@ def _rows_stored_off(keys: tuple[str, ...]) -> Iterator[None]:
             yield
             return
         rows = conn.execute(
-            f"SELECT key, value FROM {table} WHERE key = ANY(%s)", (list(keys),)
+            f"SELECT key, value FROM {table} WHERE key = ANY(%s)", (keys,)
         ).fetchall()
         previous = dict(rows)
-        for key in keys:
+        for key, value in values.items():
             conn.execute(
                 f"INSERT INTO {table} (key, value, updated_at) "
-                "VALUES (%s, 'false', now()) "
-                "ON CONFLICT (key) DO UPDATE SET value = 'false', updated_at = now()",
-                (key,),
+                "VALUES (%s, %s, now()) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                "updated_at = now()",
+                (key, value),
             )
         conn.commit()
-        logger.info("Stored off for this compile: %s", ", ".join(keys))
+        logger.info("Stored for this compile: %s", ", ".join(keys))
         try:
             yield
         finally:
@@ -197,11 +278,25 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "under inputs/annotations/<benchmark>/ and beside the database. "
         "--dataset-name is a compatibility alias.",
     )
-    parser.add_argument(
+    sampling = parser.add_mutually_exclusive_group()
+    sampling.add_argument(
         "--no-sample-values",
         dest="probe_sample_values",
-        action="store_false",
-        help="Compile without sampling or probing source values (BIRD-Interact).",
+        action="store_const",
+        const=False,
+        default=None,
+        help="Compile without sampling or probing source values, taking sample "
+        "values from column descriptions instead. The default for a "
+        "BIRD-Interact database, which is recognised by --benchmark-name or by "
+        "its folder under datasets/.",
+    )
+    sampling.add_argument(
+        "--sample-values",
+        dest="probe_sample_values",
+        action="store_const",
+        const=True,
+        help="Sample and probe source values even for a database recognised as "
+        "BIRD-Interact.",
     )
     return parser.parse_args(argv)
 
