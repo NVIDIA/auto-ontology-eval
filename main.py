@@ -156,7 +156,8 @@ def stage_semantic(
     ingest stage wrote onto the graph. That differs from the dataset folder name
     whenever a benchmark bundles differently-named databases (e.g. dataset
     ``beaverbench`` over database ``dw``), so ``--database-name`` is only used as
-    a fallback when no connection strings are configured.
+    a fallback when no connection strings are configured. BIRD-Interact has no
+    such fallback: its name names no database.
     """
     _banner(2, "Semantic compile (ingestion.semantic)")
     from auto_ontology_eval.ingestion.semantic import run_semantic
@@ -177,6 +178,13 @@ def stage_semantic(
                 database_name, benchmark_name, probe_sample_values=probe_sample_values
             )
     else:
+        from auto_ontology_eval.ingestion.semantic import NO_SAMPLE_VALUE_BENCHMARKS
+
+        if benchmark_name in NO_SAMPLE_VALUE_BENCHMARKS:
+            raise EnvironmentError(
+                f"CONNECTION_STRINGS is not set. {benchmark_name} is compiled one "
+                "database at a time, from its connection strings."
+            )
         run_semantic(benchmark_name, probe_sample_values=probe_sample_values)
 
 

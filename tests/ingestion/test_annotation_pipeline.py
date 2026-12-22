@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import io
 import os
 import sys
 import tempfile
@@ -223,6 +224,58 @@ class AnnotationPipelineTest(unittest.TestCase):
             semantic.run_semantic("california_schools", "bird")
         stored.assert_called_once_with(semantic.NO_SAMPLE_VALUE_FLAGS)
         self.assertEqual(compile_semantic.call_count, 2)
+
+    def test_main_without_connection_strings_does_not_compile_bird_interact(
+        self,
+    ) -> None:
+        semantic, compile_semantic = self._semantic_module()
+        for benchmark in sorted(semantic.NO_SAMPLE_VALUE_BENCHMARKS):
+            with (
+                self.subTest(benchmark=benchmark),
+                patch.dict(os.environ, {"CONNECTION_STRINGS": ""}),
+                patch.dict(
+                    sys.modules, {"auto_ontology_eval.ingestion.semantic": semantic}
+                ),
+                self.assertRaisesRegex(EnvironmentError, "CONNECTION_STRINGS"),
+            ):
+                main.stage_semantic(benchmark)
+        compile_semantic.assert_not_called()
+
+    def test_an_unrecognised_database_warns_that_it_samples(self) -> None:
+        semantic, compile_semantic = self._semantic_module()
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(semantic, "REPO_ROOT", Path(root)),
+            patch.object(semantic, "apply_saved_descriptions"),
+            self.assertLogs(semantic.logger, "WARNING") as logs,
+        ):
+            semantic.run_semantic("dw")
+        compile_semantic.assert_called_once_with("dw")
+        self.assertIn("compiling dw with source sampling", logs.output[0])
+
+    def test_benchmarks_holding_reads_the_database_name_literally(self) -> None:
+        semantic, _ = self._semantic_module()
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root, "datasets", "bird_interact", "a[b]")).mkdir(parents=True)
+            (Path(root, "datasets", "bird", "dev", "ab")).mkdir(parents=True)
+            with patch.object(semantic, "REPO_ROOT", Path(root)):
+                self.assertEqual(semantic.benchmarks_holding("a[b]"), {"bird_interact"})
+                self.assertEqual(semantic.benchmarks_holding("a[!x]"), set())
+
+    def test_sample_values_can_be_forced_either_way(self) -> None:
+        semantic, _ = self._semantic_module()
+        expected = {
+            (): None,
+            ("--sample-values",): True,
+            ("--no-sample-values",): False,
+        }
+        for argv, probe in expected.items():
+            with self.subTest(argv=argv):
+                self.assertIs(
+                    semantic._parse_args(list(argv)).probe_sample_values, probe
+                )
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            semantic._parse_args(["--sample-values", "--no-sample-values"])
 
 
 if __name__ == "__main__":

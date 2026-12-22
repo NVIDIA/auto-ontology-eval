@@ -23,6 +23,7 @@ See :mod:`auto_ontology_eval.ingestion.enrich_graph`.
 from __future__ import annotations
 
 import argparse
+import glob
 import logging
 import os
 from collections.abc import Iterator
@@ -62,24 +63,32 @@ def benchmarks_holding(database_name: str) -> set[str]:
     ``datasets/<benchmark>/dev/<database>/``.
     """
     root = REPO_ROOT / DATASETS_DIR
-    found = {p.parent.name for p in root.glob(f"*/{database_name}") if p.is_dir()}
-    found |= {
-        p.parent.parent.name for p in root.glob(f"*/dev/{database_name}") if p.is_dir()
-    }
+    name = glob.escape(database_name)
+    found = {p.parent.name for p in root.glob(f"*/{name}") if p.is_dir()}
+    found |= {p.parent.parent.name for p in root.glob(f"*/dev/{name}") if p.is_dir()}
     return found
+
+
+def benchmarks_for(database_name: str, benchmark_name: str | None) -> set[str]:
+    """The benchmarks *database_name* is compiled for.
+
+    *benchmark_name* when given, otherwise the benchmarks whose dataset folder
+    holds the database (:func:`benchmarks_holding`).
+    """
+    if benchmark_name:
+        return {benchmark_name}
+    return benchmarks_holding(database_name)
 
 
 def samples_source_values(database_name: str, benchmark_name: str | None) -> bool:
     """Whether compiling *database_name* may sample and probe source values.
 
-    Decided by *benchmark_name* when given, otherwise by the benchmarks whose
-    dataset folder holds the database (:func:`benchmarks_holding`), so a compile
-    run without ``--benchmark-name`` still leaves a BIRD-Interact source alone.
+    False when any of :func:`benchmarks_for` is a BIRD-Interact benchmark, so a
+    compile run without ``--benchmark-name`` still leaves its source alone.
     """
-    benchmarks = (
-        {benchmark_name} if benchmark_name else benchmarks_holding(database_name)
+    return not benchmarks_for(database_name, benchmark_name) & (
+        NO_SAMPLE_VALUE_BENCHMARKS
     )
-    return not benchmarks & NO_SAMPLE_VALUE_BENCHMARKS
 
 
 def run_semantic(
@@ -111,16 +120,32 @@ def run_semantic(
     charges for every source query (BIRD-Interact): sample values are taken
     from the column descriptions instead. Semantic FKs are still inferred. The
     flags are put back once the compile ends. Left ``None`` it is inferred
-    from the benchmark (:func:`samples_source_values`).
+    from the benchmark (:func:`benchmarks_for`), with a warning when nothing
+    identifies one, since the compile then samples the source.
+
+    The compile also removes the ``Possible values: …`` passages it turns into
+    sample values from ``Column.description``. A saved description set applied
+    afterwards writes its own text back, passages included; BIRD-Interact has
+    no saved set, so its descriptions stay stripped.
     """
     logger.info("Compiling semantic layer for %s", database_name)
     if probe_sample_values is None:
-        probe_sample_values = samples_source_values(database_name, benchmark_name)
-        if not probe_sample_values:
+        benchmarks = benchmarks_for(database_name, benchmark_name)
+        skipped_for = sorted(benchmarks & NO_SAMPLE_VALUE_BENCHMARKS)
+        probe_sample_values = not skipped_for
+        if skipped_for:
             logger.info(
                 "%s belongs to %s — compiling without sampling source values",
                 database_name,
-                benchmark_name or ", ".join(sorted(benchmarks_holding(database_name))),
+                ", ".join(skipped_for),
+            )
+        elif not benchmarks:
+            logger.warning(
+                "No benchmark given and no datasets/<benchmark>/%s folder found — "
+                "compiling %s with source sampling. Pass --benchmark-name or "
+                "--no-sample-values if its source charges for queries.",
+                database_name,
+                database_name,
             )
     if probe_sample_values:
         result = run_semantic_compilation(database_name)
@@ -253,7 +278,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "under inputs/annotations/<benchmark>/ and beside the database. "
         "--dataset-name is a compatibility alias.",
     )
-    parser.add_argument(
+    sampling = parser.add_mutually_exclusive_group()
+    sampling.add_argument(
         "--no-sample-values",
         dest="probe_sample_values",
         action="store_const",
@@ -263,6 +289,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "values from column descriptions instead. The default for a "
         "BIRD-Interact database, which is recognised by --benchmark-name or by "
         "its folder under datasets/.",
+    )
+    sampling.add_argument(
+        "--sample-values",
+        dest="probe_sample_values",
+        action="store_const",
+        const=True,
+        help="Sample and probe source values even for a database recognised as "
+        "BIRD-Interact.",
     )
     return parser.parse_args(argv)
 
