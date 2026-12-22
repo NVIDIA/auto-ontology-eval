@@ -279,47 +279,53 @@ def test_startup_summary_says_what_loaded(adk_dir, caplog):
     ]
 
 
-def test_empty_map_starts_by_default_and_refuses_when_required(adk_dir, monkeypatch):
+def test_no_links_refuses_by_default_and_starts_when_not_required(adk_dir, monkeypatch):
     _write_lines(adk_dir, "half_db", json.dumps(KB_ROWS[0]) + "\n{not json\n")
-    assert server_mod._check_kb_children(["absent_db", "half_db"]) == 0
-
-    monkeypatch.setenv("BIRD_INTERACT_REQUIRE_KB_CHILDREN", "1")
     with pytest.raises(RuntimeError, match="children_knowledge"):
         server_mod._check_kb_children(["absent_db", "half_db"])
-    assert server_mod._check_kb_children(["toy_db"]) == 2
+    assert server_mod._check_kb_children(["toy_db", "absent_db"]) == 2
+    assert server_mod._check_kb_children([]) == 0
+
+    monkeypatch.setenv("BIRD_INTERACT_REQUIRE_KB_CHILDREN", "0")
+    assert server_mod._check_kb_children(["absent_db", "half_db"]) == 0
 
 
 def test_adapter_startup_runs_the_check(adk_dir, monkeypatch, caplog):
-    """The lifespan checks its BIRD-Interact databases (not other connectors),
-    and a broken KB file doesn't stop it unless links are required."""
-    import auto_ontology.utils as ao_utils
-
+    """The lifespan checks every database whose connector started, from either
+    connection-string variable, and refuses to start when none has links."""
     caplog.set_level("INFO", logger=server_mod.logger.name)
     _write_lines(adk_dir, "null_db", "null\n")
-    monkeypatch.setattr(ao_utils, "get_data_objects_retriever", lambda: object())
-    monkeypatch.setattr(ao_utils, "get_semantic_objects_retriever", lambda: object())
     ingest = types.ModuleType("auto_ontology_eval.ingestion.ingest")
     ingest.database_name_for = lambda cs: cs.rsplit("/", 1)[1]
-    ingest.create_connector = lambda cs: object()
+
+    def create_connector(cs):
+        if cs.endswith("broken_db"):
+            raise ConnectionError("refused")
+        return object()
+
+    ingest.create_connector = create_connector
     monkeypatch.setitem(sys.modules, "auto_ontology_eval.ingestion.ingest", ingest)
-    monkeypatch.setattr(server_mod, "_DATA_RETRIEVER", None)
-    monkeypatch.setattr(server_mod, "_SEMANTIC_RETRIEVER", None)
     monkeypatch.setattr(server_mod, "_CONNECTORS", {})
-    monkeypatch.setenv("CONNECTION_STRINGS", "sqlite:///dev/other_db")
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS", "postgresql://db/toy_db,postgresql://db/broken_db"
+    )
     monkeypatch.setenv(
         "BIRD_INTERACT_CONNECTION_STRINGS",
-        "postgresql://db/toy_db,postgresql://db/absent_db,postgresql://db/null_db",
+        "postgresql://db/absent_db,postgresql://db/null_db",
     )
 
     with TestClient(server_mod.app):
         pass
-    assert "other_db" in server_mod._CONNECTORS
-    assert any("[kb] startup: 3 databases" in r.getMessage() for r in caplog.records)
-    assert not any("other_db" in r.getMessage() for r in caplog.records)
+    summary = [
+        r.getMessage() for r in caplog.records if "[kb] startup" in r.getMessage()
+    ]
+    assert len(summary) == 1
+    assert summary[0].startswith("[kb] startup: 3 databases")
+    assert "broken_db" not in summary[0]
 
     monkeypatch.setattr(server_mod, "_CONNECTORS", {})
-    monkeypatch.setenv("BIRD_INTERACT_CONNECTION_STRINGS", "postgresql://db/absent_db")
-    monkeypatch.setenv("BIRD_INTERACT_REQUIRE_KB_CHILDREN", "1")
+    monkeypatch.setenv("CONNECTION_STRINGS", "postgresql://db/absent_db")
+    monkeypatch.delenv("BIRD_INTERACT_CONNECTION_STRINGS")
     with pytest.raises(RuntimeError, match="children_knowledge"):
         with TestClient(server_mod.app):
             pass

@@ -84,23 +84,16 @@ async def lifespan(app: FastAPI):
         for cs in os.environ.get(key, "").split(",")
         if cs.strip()
     ]
-    bird_interact_strings = {
-        cs.strip()
-        for cs in os.environ.get("BIRD_INTERACT_CONNECTION_STRINGS", "").split(",")
-        if cs.strip()
-    }
-    bird_interact_dbs: list[str] = []
+    started_dbs: list[str] = []
     for cs in connection_strings:
         db_name = database_name_for(cs)
         try:
             _CONNECTORS[db_name] = [create_connector(cs)]
-            if cs in bird_interact_strings:
-                bird_interact_dbs.append(db_name)
+            started_dbs.append(db_name)
         except Exception as e:
             logger.warning("[startup] failed connector for %s: %s", cs, e)
 
-    # Only the BIRD-Interact databases have KB files to check.
-    _check_kb_children(bird_interact_dbs)
+    _check_kb_children(started_dbs)
     logger.info("[startup] ready — %d connectors loaded", len(_CONNECTORS))
     yield
 
@@ -279,10 +272,11 @@ def _is_file(path: Path) -> bool:
 def _check_kb_children(db_names: Iterable[str]) -> int:
     """Load the KB children map for each database and log one line on what loaded.
 
-    Returns the number of children_knowledge links found. When
-    BIRD_INTERACT_REQUIRE_KB_CHILDREN is 1 or true, raises RuntimeError if
-    there are none, so the adapter refuses to start without them. Otherwise a
-    problem with a KB file never stops startup.
+    Returns the number of children_knowledge links found. Raises RuntimeError
+    if there are databases but none of them has a link, which is what a dataset
+    missing from _ADK_DIR looks like: the ADK's db_environment reads the same
+    folder and would serve an empty schema, column meanings and KB without
+    failing. BIRD_INTERACT_REQUIRE_KB_CHILDREN=0 starts anyway.
     """
     names = sorted(set(db_names))
     by_status: dict[str, list[str]] = {
@@ -318,13 +312,13 @@ def _check_kb_children(db_names: Iterable[str]) -> int:
         ", ".join(by_status["unreadable"]) or "none",
         ", ".join(by_status["rejected"]) or "none",
     )
-    required = os.environ.get("BIRD_INTERACT_REQUIRE_KB_CHILDREN", "")
-    if links == 0 and required.strip().lower() in ("1", "true"):
+    required = os.environ.get("BIRD_INTERACT_REQUIRE_KB_CHILDREN", "1")
+    if names and links == 0 and required.strip().lower() not in ("0", "false"):
         raise RuntimeError(
-            f"no children_knowledge links loaded for {len(names)} BIRD-Interact "
-            "database(s) (from BIRD_INTERACT_CONNECTION_STRINGS) "
-            f"under {_ADK_DIR}; unset BIRD_INTERACT_REQUIRE_KB_CHILDREN to start "
-            "without them"
+            f"no children_knowledge links loaded for {len(names)} database(s) "
+            f"under {_ADK_DIR}; re-run the seeder so the dataset is linked into "
+            "the ADK checkout, or set BIRD_INTERACT_REQUIRE_KB_CHILDREN=0 to "
+            "start without them"
         )
     return links
 
