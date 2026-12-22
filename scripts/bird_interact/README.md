@@ -44,6 +44,8 @@ task JSONL from HuggingFace (`birdsql/bird-interact-<variant>`), and builds
 `datasets/bird_interact[_full]/` (public JSONL, combined JSONL, `manifest.json`,
 `gt/` placeholder, and a `<db>/metadata.json` per database built from the
 upstream column meanings — see [Column meanings](#column-meanings)).
+It also links `BIRD-Interact-ADK/bird-interact-<variant>` to the snapshot: the
+ADK's `db_environment` and the adapter's KB loader read the dataset there.
 `--dataset` is required, no default. Use `--force` to
 re-download.
 
@@ -272,6 +274,7 @@ error), each as `n/total (pct%)`:
 | --- | --- | --- |
 | `BIRD_INTERACT_ADK_DIR` | `start_bird_services.sh`, adapter (`server.py`) | Overrides the ADK checkout path (default `third_party/BIRD-Interact/BIRD-Interact-ADK`). Not in `.env.example`. |
 | `START_BIRD_SERVICES_DRY_RUN` | `start_bird_services.sh` | Set to print the command instead of running it. |
+| `BIRD_INTERACT_REQUIRE_KB_CHILDREN` | adapter (`server.py`) | The adapter refuses to start when none of its databases has `children_knowledge` links under the ADK checkout, which means the dataset is not linked there (re-run the seeder). Set to `0` to start anyway. Its `[kb] startup:` log line says what loaded. |
 | `BIRD_SCHEMA_ONLY` | adapter (`server.py`) | `1` runs the schema-only control; set by `--schema-only`. |
 
 General prerequisites (Postgres, `.env`, `uv sync`) are covered in the
