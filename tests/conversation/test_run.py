@@ -104,6 +104,85 @@ def test_a_failed_question_fails_the_run_after_writing_the_rest(
     ]
 
 
+@pytest.mark.parametrize("limit", [None, 1])
+def test_judge_refuses_incomplete_answers_before_calling_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int | None
+) -> None:
+    from auto_ontology_eval.beam import run
+
+    planned = [{"conversation_id": "1"}, {"conversation_id": "2"}]
+    run._write_plan("100K", "audit", tmp_path, planned)
+    run.answers_path("100K", "audit", tmp_path).write_text(
+        json.dumps(planned[0]) + "\n", encoding="utf-8"
+    )
+
+    def unexpected_judge(**kwargs):
+        pytest.fail(
+            "an incomplete answers file must be rejected before starting the judge"
+        )
+
+    monkeypatch.setattr(run, "make_ask", unexpected_judge)
+    with pytest.raises(RuntimeError, match=r"1 answer\(s\).*2 question\(s\)"):
+        run.judge_answers(
+            scale="100K",
+            tag="audit",
+            judge_model="offline",
+            limit=limit,
+            results_dir=tmp_path,
+        )
+    assert not (tmp_path / "100K" / "audit_summary.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("write_plan", "limit", "expected"), [(True, 1, 1), (False, None, 2)]
+)
+def test_judge_scores_deliberate_subsets_and_legacy_answers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_plan: bool,
+    limit: int | None,
+    expected: int,
+) -> None:
+    from auto_ontology_eval.beam import run
+
+    rows = [
+        {
+            "conversation_id": "1",
+            "ability": "abstention",
+            "question_index": index,
+            "question": "What was said?",
+            "difficulty": "easy",
+            "response": "The rubric answer",
+            "rubric": ["The rubric answer"],
+        }
+        for index in range(2)
+    ]
+    if write_plan:
+        run._write_plan("100K", "audit", tmp_path, rows)
+    answers = run.answers_path("100K", "audit", tmp_path)
+    answers.parent.mkdir(parents=True, exist_ok=True)
+    answers.write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        run,
+        "make_ask",
+        lambda **kwargs: lambda *a, **k: '{"score": 1, "reason": "match"}',
+    )
+    monkeypatch.setattr(run, "_graph_provenance", lambda ids, scale: {})
+
+    summary = run.judge_answers(
+        scale="100K",
+        tag="audit",
+        judge_model="offline",
+        limit=limit,
+        results_dir=tmp_path,
+    )
+
+    assert summary["questions_scored"] == expected
+    assert summary["overall"] == 1.0
+
+
 def _retrieve(content: str) -> dict[str, str]:
     return {"role": "tool", "name": "retrieve", "content": content}
 

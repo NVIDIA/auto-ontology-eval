@@ -519,7 +519,7 @@ def answer_questions(
 def load_answers(
     scale: str, tag: str, results_dir: Path = RESULTS_DIR
 ) -> list[dict[str, Any]]:
-    """Read back what ``answer_questions`` wrote."""
+    """Read the saved answers, checking completeness when a run plan exists."""
     path = answers_path(scale, tag, results_dir)
     if not path.is_file():
         raise SystemExit(
@@ -528,7 +528,18 @@ def load_answers(
             "--skip-ingest --skip-semantic"
         )
     with path.open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+        rows = [json.loads(line) for line in handle if line.strip()]
+
+    # Check the full artifact before applying a deliberate judging limit.
+    plan = plan_path(scale, tag, results_dir)
+    if plan.is_file():
+        expected = json.loads(plan.read_text(encoding="utf-8"))["questions"]
+        if len(rows) != expected:
+            raise RuntimeError(
+                f"Found {len(rows)} answer(s) for {expected} question(s) in {plan}. "
+                "Rerun answering before judging."
+            )
+    return rows
 
 
 def question_key(row: dict[str, Any]) -> str:
