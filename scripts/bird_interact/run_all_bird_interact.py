@@ -354,8 +354,12 @@ def run_task_ainteract(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Overnight multi-task BIRD-Interact evaluator (query category only)"
+        description="Overnight multi-task BIRD-Interact evaluator (query category only)",
+        allow_abbrev=False,
     )
+    # Older launchers still explicitly select the sole supported mode and agent.
+    parser.add_argument("--mode", choices=("a-interact",), help=argparse.SUPPRESS)
+    parser.add_argument("--agent", choices=("unified",), help=argparse.SUPPRESS)
     parser.add_argument(
         "--data",
         default=str(DEFAULT_DATA),
