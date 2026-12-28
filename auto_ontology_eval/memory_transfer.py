@@ -10,6 +10,7 @@ of both arms. Evidence IDs refer only to the extra history under test.
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from statistics import mean
 from typing import Literal
 
 
@@ -95,3 +96,52 @@ def compare_pairs(
             raise ValueError(f"Incomplete pair: {key}")
         results.append(_compare(case, rows[key, "control"], rows[key, "history"]))
     return results
+
+
+@dataclass(frozen=True)
+class ScoreSummary:
+    control: float
+    history: float
+    improved: int
+    regressed: int
+    tied: int
+
+
+def compare_scores(
+    plan: Iterable[str],
+    control: Iterable[tuple[str, float]],
+    history: Iterable[tuple[str, float]],
+) -> ScoreSummary:
+    """Compare already graded outputs on [0, 1], retaining partial credit.
+
+    Each arm is a stream of (case key, score) pairs. Pass raw rows, not a
+    dict that may already have overwritten duplicate results. A score tie
+    says nothing about whether the action or evidence changed. Means are
+    case-weighted; use independent groups for any subsequent inference.
+    """
+    keys = list(plan)
+    if not keys or len(set(keys)) != len(keys) or any(not key.strip() for key in keys):
+        raise ValueError("Expected a nonempty plan of unique, nonblank keys")
+
+    def grades(rows: Iterable[tuple[str, float]]) -> dict[str, float]:
+        scores = {}
+        for key, score in rows:
+            if key in scores:
+                raise ValueError(f"Duplicate grade: {key}")
+            if type(score) not in (int, float) or not 0 <= score <= 1:
+                raise ValueError(f"Invalid grade: {key}")
+            scores[key] = score
+        if scores.keys() != set(keys):
+            raise ValueError("Graded cases differ from the plan")
+        return scores
+
+    before, after = grades(control), grades(history)
+    wins = sum(after[k] > before[k] for k in keys)
+    losses = sum(after[k] < before[k] for k in keys)
+    return ScoreSummary(
+        mean(before.values()),
+        mean(after.values()),
+        wins,
+        losses,
+        len(keys) - wins - losses,
+    )

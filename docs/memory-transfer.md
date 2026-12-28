@@ -23,4 +23,6 @@ assert result.change == "regressed"
 assert result.other_cited == {"may20"}
 ```
 
+For existing rubric results, use `compare_scores(plan_keys, control_rows, history_rows)`. Pass independent planned keys and raw (key, score) pairs, with scores in [0, 1]. It rejects incomplete or duplicate rows. It reports case-weighted means and counts of gains, losses, and score ties. A score tie does not establish an unchanged action. Use one comparison per metric and never mix retrieval coverage with decision quality.
+
 Run the synthetic checks with `uv run pytest tests/conversation/test_memory_transfer.py`. They validate the scorer, not the performance of a retrieval policy.

@@ -6,7 +6,13 @@
 
 import pytest
 
-from auto_ontology_eval.memory_transfer import Case, Observation, compare_pairs
+from auto_ontology_eval.memory_transfer import (
+    Case,
+    Observation,
+    compare_pairs,
+    compare_scores,
+    ScoreSummary,
+)
 
 
 def test_equal_grades_do_not_hide_changed_actions_or_bad_evidence():
@@ -94,3 +100,27 @@ def test_reject_partial_duplicate_unexpected_and_contaminated_runs():
         compare_pairs(plan * 2, [control, history])
     with pytest.raises(ValueError, match="Empty plan"):
         compare_pairs([], [])
+
+
+def test_partial_credit_and_opposing_changes_survive_a_tied_mean():
+    result = compare_scores(
+        ["first", "second", "third"],
+        [("first", 1), ("second", 0.25), ("third", 0.25)],
+        [("third", 0.25), ("first", 0.75), ("second", 0.5)],
+    )
+    assert result == ScoreSummary(0.5, 0.5, 1, 1, 1)
+
+
+@pytest.mark.parametrize("score", [None, False, "0", -1, 2, float("nan"), float("inf")])
+def test_invalid_grades_are_not_abstentions(score):
+    with pytest.raises(ValueError, match="Invalid grade"):
+        compare_scores(["a"], [("a", score)], [("a", 0)])
+
+
+@pytest.mark.parametrize("keys", [[], ["x"], ["a", "a"], ["a", "x"]])
+def test_graded_arms_must_match_the_frozen_plan(keys):
+    rows = [(key, 1) for key in keys]
+    with pytest.raises(ValueError):
+        compare_scores(["a"], [("a", 1)], rows)
+    with pytest.raises(ValueError):
+        compare_scores(keys, rows, [("a", 1)])
