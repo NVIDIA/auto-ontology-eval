@@ -10,39 +10,25 @@ frontend's Supplements page). Here the statements are the evidence items of
 every question asked of the database, pooled and deduplicated, so the compile
 sees all of them and each question has to find its own among the rest.
 
-On for the datasets in :data:`EVIDENCE_SUPPLEMENT_DATASETS`; set
-``SUPPLEMENTS_FROM_EVIDENCE=false`` to compile without them. An Auto Ontology
-without the Supplement digest leaves the rows unread.
+On when :func:`~auto_ontology_eval.gym.tasks.supplements_from_evidence` holds,
+which also leaves the evidence out of the tasks, so the agent sees it only
+through the digest. ``SUPPLEMENTS_FROM_EVIDENCE=false`` compiles without them
+and keeps the evidence in the tasks. An Auto Ontology without the Supplement
+digest leaves the rows unread.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Iterable
 
 import psycopg
 
-from auto_ontology.infra.postgres import (
-    FRONTEND_SCHEMA,
-    get_postgres_connection_string,
-)
-
+from auto_ontology_eval.gym.tasks import supplements_from_evidence
 from auto_ontology_eval.paths import DATASETS_DIR, REPO_ROOT
 
 logger = logging.getLogger(__name__)
-
-#: Datasets whose evidence is loaded as Supplements. BEAVER's evidence is its
-#: domain knowledge, written as statements about the warehouse.
-EVIDENCE_SUPPLEMENT_DATASETS = frozenset({"beaverbench"})
-
-SUPPLEMENTS_FROM_EVIDENCE_ENV = "SUPPLEMENTS_FROM_EVIDENCE"
-
-
-def enabled() -> bool:
-    value = os.environ.get(SUPPLEMENTS_FROM_EVIDENCE_ENV, "true")
-    return value.strip().lower() not in ("false", "0", "no", "off")
 
 
 def evidence_items(benchmark_name: str, database_name: str) -> list[str]:
@@ -78,6 +64,11 @@ def load_supplements(texts: Iterable[str]) -> int:
     Creates ``frontend.prompts`` as the frontend defines it when a deployment
     without the frontend has none.
     """
+    from auto_ontology.infra.postgres import (
+        FRONTEND_SCHEMA,
+        get_postgres_connection_string,
+    )
+
     texts = list(texts)
     if not texts:
         return 0
@@ -103,8 +94,8 @@ def load_supplements(texts: Iterable[str]) -> int:
 
 def load_evidence_supplements(database_name: str, benchmarks: Iterable[str]) -> int:
     """Load the evidence of *benchmarks* on *database_name* as Supplements, when on."""
-    chosen = sorted(set(benchmarks) & EVIDENCE_SUPPLEMENT_DATASETS)
-    if not chosen or not enabled():
+    chosen = sorted(b for b in set(benchmarks) if supplements_from_evidence(b))
+    if not chosen:
         return 0
     texts = [
         text

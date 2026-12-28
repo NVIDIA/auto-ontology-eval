@@ -56,7 +56,7 @@ class LoadEvidenceSupplementsTest(unittest.TestCase):
             patch.object(supplements, "load_supplements", return_value=2) as load,
             patch.dict(os.environ, {}, clear=False),
         ):
-            os.environ.pop(supplements.SUPPLEMENTS_FROM_EVIDENCE_ENV, None)
+            os.environ.pop("SUPPLEMENTS_FROM_EVIDENCE", None)
             self.assertEqual(
                 supplements.load_evidence_supplements("dw", {"beaverbench"}), 2
             )

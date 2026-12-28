@@ -162,18 +162,24 @@ reported both with and without empty-gold questions
 No LLM judge is involved.
 
 The seed script fills each question's `evidence` from BEAVER's domain
-knowledge, and both arms see it by default. The leaderboard's Setting 0 gives no
-hints, so pass `--no-evidence` to `main.py` or `scripts/build_gym_tasks.py` for
-a number comparable with it. Only `beaverbench` takes the flag.
+knowledge. On this branch it reaches the agent only as Supplements (see
+[Evidence as Supplements](#evidence-as-supplements)); with
+`SUPPLEMENTS_FROM_EVIDENCE=false` both arms see it in the tasks. The
+leaderboard's Setting 0 gives no hints, so pass `--no-evidence` to `main.py` or
+`scripts/build_gym_tasks.py`, with the Supplements off, for a number comparable
+with it. Only `beaverbench` takes the flag.
 
 ## Evidence as Supplements
 
 Before the semantic compile, the evidence items of every question on the
 database are pooled, deduplicated and written to `frontend.prompts` as
 Supplements, for an Auto Ontology with the Supplement digest to fold into the
-semantic layer. The table is created when the deployment has no frontend. Set
-`SUPPLEMENTS_FROM_EVIDENCE=false` to compile without them. The questions keep
-their evidence either way; `--no-evidence` removes it from the prompts.
+semantic layer. The table is created when the deployment has no frontend.
+
+The tasks are then built without evidence, in both arms, so the agent sees it
+only through the digest. Set `SUPPLEMENTS_FROM_EVIDENCE=false` to load no
+Supplements and keep the evidence in the tasks, as before; `--no-evidence`
+still removes it from them.
 
 ## Notes
 

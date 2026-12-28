@@ -5,10 +5,11 @@
 """BEAVER's evidence can be left out of the tasks, and only BEAVER's.
 
 The seed fills each BEAVER question's evidence from the benchmark's domain
-knowledge, and both arms see it: the schema-only arm in its prompt, the
-ontology arm from the task's ``evidence`` field. The BEAVER leaderboard's
-Setting 0 gives no hints. BIRD's evidence is part of its standard setting, so
-the option is refused there.
+knowledge. By default it goes to the semantic compile as Supplements and not
+into the tasks; with ``SUPPLEMENTS_FROM_EVIDENCE=false`` both arms see it: the
+schema-only arm in its prompt, the ontology arm from the task's ``evidence``
+field. The BEAVER leaderboard's Setting 0 gives no hints. BIRD's evidence is
+part of its standard setting, so the option is refused there.
 """
 
 from __future__ import annotations
@@ -50,7 +51,40 @@ def _prompt(record: dict[str, Any]) -> str:
     return record["responses_create_params"]["input"][-1]["content"]
 
 
-def test_beaver_tasks_keep_their_evidence_by_default(root: Path) -> None:
+@pytest.fixture
+def evidence_in_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPPLEMENTS_FROM_EVIDENCE", "false")
+
+
+@pytest.mark.parametrize("arm", ["auto_ontology", "schema_only", "react"])
+def test_beaver_evidence_goes_to_the_supplements_not_the_tasks(
+    root: Path, monkeypatch: pytest.MonkeyPatch, arm: str
+) -> None:
+    monkeypatch.delenv("SUPPLEMENTS_FROM_EVIDENCE", raising=False)
+    monkeypatch.setattr("auto_ontology_eval.gym.tasks._schema_for", lambda *a: "")
+    [record] = build_records(DATASETS["beaverbench"], root, arm)
+
+    assert record["evidence"] == ""
+    assert QUESTION["evidence"] not in json.dumps(record)
+
+
+def test_bird_keeps_its_evidence_whatever_the_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SUPPLEMENTS_FROM_EVIDENCE", raising=False)
+    spec = DATASETS["bird"]
+    path = tmp_path / spec.evaluation_json
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps([{**QUESTION, "db_id": "cards"}]))
+
+    [record] = build_records(spec, tmp_path, "auto_ontology")
+
+    assert record["evidence"] == QUESTION["evidence"]
+
+
+def test_beaver_tasks_keep_their_evidence_with_the_switch_off(
+    root: Path, evidence_in_tasks: None
+) -> None:
     [record] = build_records(DATASETS["beaverbench"], root, "auto_ontology")
 
     assert record["evidence"] == QUESTION["evidence"]
@@ -89,7 +123,9 @@ def test_build_gym_tasks_offers_no_evidence_for_beaver_only(
     assert "only for beaverbench, not bird" in capsys.readouterr().err
 
 
-def test_react_tasks_carry_the_task_in_the_activation_metadata(root: Path) -> None:
+def test_react_tasks_carry_the_task_in_the_activation_metadata(
+    root: Path, evidence_in_tasks: None
+) -> None:
     """The ReAct agent reads the task from the activation's metadata, not from a prompt."""
     [record] = build_records(DATASETS["beaverbench"], root, "react")
 

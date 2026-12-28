@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Literal
@@ -132,6 +133,24 @@ DATASETS: dict[str, DatasetSpec] = {
 # setting, so the other datasets always keep theirs.
 EVIDENCE_OPTIONAL = frozenset({"beaverbench"})
 
+# Datasets whose evidence goes to the semantic compile as Supplements
+# (ingestion/supplements.py) instead of into the tasks, so it reaches the agent
+# only through the digest. SUPPLEMENTS_FROM_EVIDENCE=false puts it back in the
+# tasks and loads no Supplements.
+EVIDENCE_SUPPLEMENT_DATASETS = frozenset({"beaverbench"})
+SUPPLEMENTS_FROM_EVIDENCE_ENV = "SUPPLEMENTS_FROM_EVIDENCE"
+
+
+def supplements_from_evidence(dataset: str) -> bool:
+    """Whether *dataset*'s evidence is given as Supplements rather than in its tasks."""
+    value = os.environ.get(SUPPLEMENTS_FROM_EVIDENCE_ENV, "true").strip().lower()
+    return dataset in EVIDENCE_SUPPLEMENT_DATASETS and value not in (
+        "false",
+        "0",
+        "no",
+        "off",
+    )
+
 
 def load_questions(spec: DatasetSpec, root: Path) -> list[dict[str, Any]]:
     """Read a dataset's ``evaluation.json`` (a JSON array, not JSONL)."""
@@ -195,8 +214,11 @@ def build_records(
     sharded or resumed; ``limit`` caps the slice, so the two compose.
 
     ``evidence=False`` leaves each question's evidence out of both arms. The
-    command lines offer it only for the datasets in ``EVIDENCE_OPTIONAL``.
+    command lines offer it only for the datasets in ``EVIDENCE_OPTIONAL``. It
+    is also left out whenever :func:`supplements_from_evidence` holds.
     """
+    if supplements_from_evidence(spec.name):
+        evidence = False
     questions = load_questions(spec, root)
     stop = end_index if end_index is not None else len(questions)
     questions = questions[start_index:stop]
