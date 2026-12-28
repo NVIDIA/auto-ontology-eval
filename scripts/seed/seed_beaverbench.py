@@ -93,12 +93,15 @@ def _parse_if_string(val: Any, default_type: type = list) -> Any:
     return val
 
 
-def _evidence_from_domain_knowledge(domain_knowledge: Any) -> str:
+def _domain_knowledge_items(domain_knowledge: Any) -> list[str]:
     items = _parse_if_string(domain_knowledge, list)
     if not isinstance(items, list):
-        return ""
-    lines = [str(item).strip() for item in items if str(item).strip()]
-    return "\n".join(lines)
+        return []
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _evidence_from_domain_knowledge(domain_knowledge: Any) -> str:
+    return "\n".join(_domain_knowledge_items(domain_knowledge))
 
 
 def _row_from_entry(entry: dict[str, Any], *, domain: str) -> dict[str, Any]:
@@ -108,6 +111,9 @@ def _row_from_entry(entry: dict[str, Any], *, domain: str) -> dict[str, Any]:
         "db_id": db_id,
         "question": entry.get("question") or "",
         "evidence": _evidence_from_domain_knowledge(entry.get("domain_knowledge")),
+        # Kept whole for loading as Supplements, where an item spanning lines
+        # must stay one statement.
+        "domain_knowledge": _domain_knowledge_items(entry.get("domain_knowledge")),
         "SQL": entry.get("sql") or "",
         "difficulty": entry.get("detailed_category") or entry.get("category") or "",
         "category": entry.get("category") or "",

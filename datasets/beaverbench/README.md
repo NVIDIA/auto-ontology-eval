@@ -166,6 +166,15 @@ knowledge, and both arms see it by default. The leaderboard's Setting 0 gives no
 hints, so pass `--no-evidence` to `main.py` or `scripts/build_gym_tasks.py` for
 a number comparable with it. Only `beaverbench` takes the flag.
 
+## Evidence as Supplements
+
+Before the semantic compile, the evidence items of every question on the
+database are pooled, deduplicated and written to `frontend.prompts` as
+Supplements, for an Auto Ontology with the Supplement digest to fold into the
+semantic layer. The table is created when the deployment has no frontend. Set
+`SUPPLEMENTS_FROM_EVIDENCE=false` to compile without them. The questions keep
+their evidence either way; `--no-evidence` removes it from the prompts.
+
 ## Notes
 
 - Only `ex_acc` is ported, not the official BEAVER coarse/fine-grained

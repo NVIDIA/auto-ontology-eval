@@ -47,6 +47,9 @@ from auto_ontology.semantic.compile import run_semantic_compilation  # noqa: E40
 from auto_ontology_eval.ingestion.enrich_graph import (  # noqa: E402
     apply_saved_descriptions,
 )
+from auto_ontology_eval.ingestion.supplements import (  # noqa: E402
+    load_evidence_supplements,
+)
 from auto_ontology_eval.paths import DATASETS_DIR, REPO_ROOT  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -127,8 +130,14 @@ def run_semantic(
     sample values from ``Column.description``. A saved description set applied
     afterwards writes its own text back, passages included; BIRD-Interact has
     no saved set, so its descriptions stay stripped.
+
+    BEAVER's evidence is first loaded as Supplements for the compile to digest
+    (:mod:`auto_ontology_eval.ingestion.supplements`).
     """
     logger.info("Compiling semantic layer for %s", database_name)
+    load_evidence_supplements(
+        database_name, benchmarks_for(database_name, benchmark_name)
+    )
     if probe_sample_values is None:
         benchmarks = benchmarks_for(database_name, benchmark_name)
         skipped_for = sorted(benchmarks & NO_SAMPLE_VALUE_BENCHMARKS)
