@@ -6,7 +6,35 @@ SPDX-License-Identifier: Apache-2.0
 
 # BEAM
 
-## Run it
+## Matched answering arms
+
+Select one `--beam-arm` per run. Set `REASONING_MODEL` independently and keep
+it, the seeded tier, question subset and Gym judge fixed for a matched comparison.
+Use a different `--run-dir` per arm and model; filenames intentionally stay
+`100K/agent_r1_answers.jsonl`, `agent_r1_gym_scored.jsonl`, `agent_r1.jsonl`,
+`agent_r1_summary.json` and `agent_rounds.json`. Legacy or mixed answer files
+without a single `beam_arm` and `reader_model` are not accepted.
+
+| Arm | Evidence and setup |
+| --- | --- |
+| `full-context` | One reader call per question. All raw sessions in source order, only role, content and recorded time anchors. No input truncation, migration, ingestion, agent or tools. Choose a reader that fits the tier. |
+| `turns-only` | Use a fresh dedicated catalog without app workers. Ingest turns only. The pinned ReAct search on an empty graph returns its direct top five hits, widen zero. Stale nodes, edges, digests or semantic vectors anywhere in the catalog fail the run, including with `--skip-ingest`. |
+| `ao-hybrid` (default) | Same scoped ReAct agent with graph and direct turn retrieval. Build the graph in its own catalog. |
+
+```sh
+uv run python main.py --database-name beam --scale 100K --beam-arm full-context --run-dir results/full-context
+uv run python main.py --database-name beam --scale 100K --beam-arm turns-only --run-dir results/turns-only
+# Switch to a separate hybrid catalog before this run.
+uv run python main.py --database-name beam --scale 100K --beam-arm ao-hybrid --verify --subject-agent --run-dir results/ao-hybrid
+```
+
+Use `--limit` or `--conversations` for a subset. Both agent arms require a
+single upload owned by `auto-ontology-eval` in each `beam_<tier>_<id>` scope;
+re-ingest pre-ownership data before building graphs. Only hybrid summaries
+include graph receipts; controls record `graphs: {}`. Headline `overall` uses
+`tau_norm` for event ordering; `overall_nugget_mean` is diagnostic only.
+
+## Rebuild and score an existing hybrid catalog
 
 Both commands need the env loaded first, and they must never run at the same
 time: the eval reads the graph the build is wiping.
@@ -67,10 +95,7 @@ measured graph had been built was to read old chat logs.
 
 The ReAct agent answers, with conversation search on: it writes its own
 queries, reads what comes back, and may search again, reaching the graph that
-step 1 builds through the same tool. That is the only arm. A single similarity
-search read by one reader is precisely BEAM's RAG baseline, and they published
-it for four readers — our weaker re-run of a number they already measured
-would only invite being quoted as ours.
+step 1 builds through the same tool.
 
 Nothing about the instrument is a flag. The judge is NeMo Gym's BEAM server
 (see [Scoring with NeMo Gym's BEAM server](#scoring-with-nemo-gyms-beam-server),
@@ -81,8 +106,7 @@ options that do vary are `--scale` and `--conversations`, and leaving
 conversations at 100K, which is what the paper's table averages. A subset is
 not on that table.
 
-Output is named after the arm, so the command above writes
-`results/beam/100K/agent_r1.jsonl` and so on. To keep a run instead of letting
+The command above writes `results/beam-agent/100K/agent_r1.jsonl` and so on. To keep a run instead of letting
 the next one overwrite it, point `--run-dir` at another
 directory **under `results/`**, which is where the ignore rule is -- a run
 directory beside the code needs its own rule, and the one that used to be
@@ -92,7 +116,7 @@ the same flag and the same rule as the SQL arms, and the reason nothing is
 named by hand: a score filed under a label that describes a configuration it
 was not produced with is worse than no score.
 
-Neither skip flag is optional, and both destroy work if left off.
+When scoring existing hybrid graphs, keep both skip flags.
 
 Without `--skip-semantic`, `main.py` runs step 1 again before scoring: it
 rebuilds every graph, wiping each conversation's scope first. That is hours of
@@ -103,8 +127,8 @@ above was missing the flag to match. It cost conversation 1's vectors, and
 would have rebuilt all twenty with verification off, since the stage took no
 build flags at the time and the command passed none.
 
-Without `--skip-ingest`, the transcripts are re-ingested with `reset=True`,
-which renumbers turns and breaks every citation in every graph.
+Without `--skip-ingest`, the transcripts are re-ingested with `reset=True`;
+changes to source turns can invalidate existing graph citations.
 
 Keep `--eval-workers` at 4. At 8 the embeddings endpoint has returned 429 and
 killed a round, and a round that answers fewer than 20 questions **invalidates

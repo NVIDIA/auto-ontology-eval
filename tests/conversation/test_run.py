@@ -78,6 +78,20 @@ def test_the_agent_must_only_see_its_own_conversation() -> None:
         require_own_conversation([own, leaked], "2")
 
 
+def test_scoped_turns_only_pass_for_the_exact_scope_and_transcript() -> None:
+    from auto_ontology_eval.beam.run import require_own_conversation
+
+    scope = "beam_100K_2"
+    own = _retrieve('<turn conversation="beam_100K_2/2">')
+    legacy = _retrieve('<turn conversation="2">')
+    require_own_conversation([own, legacy], "2", scope=scope)
+    for foreign in ("beam_1M_2/2", "beam_100K_7/2", "beam_100K_2/7", "other/2", "7"):
+        with pytest.raises(RuntimeError, match="retrieved turns"):
+            require_own_conversation(
+                [own, _retrieve(f'<turn conversation="{foreign}">')], "2", scope=scope
+            )
+
+
 def test_a_turn_quoted_in_the_agent_answer_is_not_a_retrieval() -> None:
     """Only tool observations are what the search returned."""
     from auto_ontology_eval.beam.run import require_own_conversation

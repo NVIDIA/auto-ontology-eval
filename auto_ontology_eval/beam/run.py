@@ -14,7 +14,7 @@ Three steps, each writing a file the next one reads:
     to remember to pass.
 
 ``answer_questions``
-    Hands each question to the agent. Writes ``<tag>_answers.jsonl``: the
+    Runs one selected arm. Writes ``<tag>_answers.jsonl``: the
     question, the answer, and the trajectory that produced it. No scoring.
 
 ``judge_answers``
@@ -54,6 +54,17 @@ from typing import Any
 
 from langchain_core.callbacks import get_usage_metadata_callback
 
+from auto_ontology_eval.ingestion.conversation_ingest import EVAL_USER
+
+from .arms import (
+    AO_HYBRID,
+    BEAM_ARMS,
+    DIRECT_SEARCH,
+    FULL_CONTEXT,
+    TURNS_ONLY,
+    require_turns_only,
+)
+from .prompts import full_context_messages, transcript_text
 from .gym_score import (
     DEFAULT_JUDGE_MODEL,
     ability_means,
@@ -316,9 +327,10 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
             calculation=False,
             information=False,
             conversation=True,
-            # The agent takes the database it works on from here, and it is
-            # what scopes the conversation search.
-            path_state={"target_db": scope},
+            # Only a top-level target marks this database as explicitly chosen.
+            # A target in path_state alone leaves all of EVAL_USER's uploads searchable.
+            target_db=scope,
+            user_id=EVAL_USER,
             connectors=[],
             prediction=False,
         )
@@ -335,7 +347,10 @@ _TURN_CONVERSATION = re.compile(r'<turn\b[^>]*\bconversation="([^"]*)"')
 
 
 def require_own_conversation(
-    trajectory: Sequence[dict[str, Any]], conversation_id: str
+    trajectory: Sequence[dict[str, Any]],
+    conversation_id: str,
+    *,
+    scope: str | None = None,
 ) -> None:
     """Fail if the agent saw a turn from any transcript but *conversation_id*.
 
@@ -350,7 +365,12 @@ def require_own_conversation(
         if step.get("role") == "tool"
         for found in _TURN_CONVERSATION.findall(str(step.get("content") or ""))
     }
-    foreign = sorted(seen - {conversation_id})
+    # AO can qualify a transcript with its memory scope. Only accept the exact
+    # scope searched: a suffix match would let a different upload pass.
+    allowed = {conversation_id}
+    if scope:
+        allowed.add(f"{scope}/{conversation_id}")
+    foreign = sorted(seen - allowed)
     if foreign:
         raise RuntimeError(
             f"the agent answering a question about conversation "
@@ -420,9 +440,38 @@ def _run_concurrently(
     return results, time.monotonic() - started
 
 
+_DIRECT_OUTPUT_TOKENS = 8192
+
+
+def _direct_reader(model: str):
+    from auto_ontology.utils.model_config import resolve
+    from langchain_openai import ChatOpenAI
+    from pydantic import SecretStr
+
+    return ChatOpenAI(
+        model=model,
+        base_url=resolve("REASONING", "ENDPOINT"),
+        api_key=SecretStr(resolve("REASONING", "API_KEY")),
+        max_tokens=_DIRECT_OUTPUT_TOKENS,
+        max_retries=0,
+    )
+
+
+def _require_transcript(scope: str, cid: str) -> None:
+    from auto_ontology.conversations.store import owned_transcripts, turn_count
+
+    if owned_transcripts(EVAL_USER, scope) != {(scope, cid)} or not turn_count(
+        scope, owner=EVAL_USER
+    ):
+        raise RuntimeError(
+            f"Expected exactly one nonempty eval transcript in {scope}; re-ingest"
+        )
+
+
 def answer_questions(
     *,
     scale: str,
+    beam_arm: str = AO_HYBRID,
     ids: Sequence[str] | None = None,
     workers: int = 4,
     tag: str = "agent",
@@ -430,19 +479,15 @@ def answer_questions(
     results_dir: Path = RESULTS_DIR,
     abilities: Sequence[str] | None = None,
 ) -> int:
-    """Answer every question with the agent, without scoring.
+    """Answer every question with one arm, without scoring.
 
     Returns the answers written. The rubric is carried into the output so the
     judging step needs nothing but this file -- a scored result should be
     reproducible from one artifact, not from one artifact plus whatever
     ``questions.csv`` happens to say later.
-
-    One arm, deliberately. A one-shot similarity search read by a single
-    reader is precisely BEAM's RAG baseline, and they published it for four
-    readers; re-running a weaker version of a number they already measured
-    would only invite quoting ours in its place. So the baseline column stays
-    theirs, and this answers with the system under test.
     """
+    if beam_arm not in BEAM_ARMS:
+        raise ValueError(f"Unknown beam_arm: {beam_arm}")
     rows = load_questions(scale, ids)
     if abilities is not None:
         wanted = set(abilities)
@@ -452,30 +497,68 @@ def answer_questions(
     if not rows:
         raise SystemExit(f"No questions selected for scale {scale}")
 
-    # What actually governed this run. The agent is its own reader and does
-    # its own searching, so its budget is the only thing here worth recording
-    # -- and it comes from the environment the whole library shares rather
-    # than from an argument, which is why it is read rather than passed.
-    applied: dict[str, Any] = agent_limits()
+    applied: dict[str, Any] = {"beam_arm": beam_arm}
+    reader = None
+    cids = {row["conversation_id"] for row in rows}
+    if beam_arm == FULL_CONTEXT:
+        from auto_ontology.utils.model_config import resolve
+
+        applied["reader_model"] = resolve("REASONING", "MODEL")
+        applied["max_output_tokens"] = _DIRECT_OUTPUT_TOKENS
+        reader = _direct_reader(applied["reader_model"])
+    else:
+        if beam_arm == TURNS_ONLY:
+            require_turns_only()
+            applied.update(DIRECT_SEARCH)
+        for cid in cids:
+            _require_transcript(scope_for(scale, cid), cid)
+        applied.update(agent_limits())
     _write_plan(scale, tag, results_dir, rows)
     logger.info(
         "Answering %d question(s) over %d conversation(s): workers=%d %s",
         len(rows),
-        len({r["conversation_id"] for r in rows}),
+        len(cids),
         workers,
         " ".join(f"{k}={v}" for k, v in applied.items()),
     )
 
     def work(row: dict[str, Any]) -> dict[str, Any]:
-        scope = scope_for(scale, row["conversation_id"])
+        cid = row["conversation_id"]
         started = time.monotonic()
         # Entered inside the worker, because the handler travels on a
         # contextvar and a ThreadPoolExecutor thread does not inherit one
         # entered outside. Verified to capture the agent's whole loop,
         # several frames down in the library.
+        direct_usage = None
         with get_usage_metadata_callback() as usage:
-            response, trajectory = agent_answer(row["question"], scope)
-            require_own_conversation(trajectory, row["conversation_id"])
+            if reader is not None:
+                if not cid.isdecimal():
+                    raise ValueError("Expected numeric BEAM transcript id")
+                path = DATA_DIR / scale / "conversations" / f"{cid}.json"
+                messages = full_context_messages(
+                    transcript_text(path, cid), row["question"]
+                )
+                reply = reader.invoke(messages)
+                if reply.response_metadata.get("finish_reason") != "stop":
+                    raise RuntimeError("Incomplete full-context response")
+                direct_usage = reply.usage_metadata
+                response = reply.text.strip()
+                trajectory = []
+            else:
+                scope = scope_for(scale, cid)
+                response, trajectory = agent_answer(row["question"], scope)
+                require_own_conversation(trajectory, cid, scope=scope)
+                if beam_arm == TURNS_ONLY and any(
+                    "<conversation_note>" in str(step.get("content"))
+                    for step in trajectory
+                    if step.get("role") == "tool"
+                ):
+                    raise RuntimeError("Semantic note in turns-only retrieval")
+        totals = usage.usage_metadata
+        if direct_usage and not totals:
+            # Some compatible endpoints supply counts but omit the model name
+            # required by LangChain's callback to attribute them.
+            totals = {applied["reader_model"]: direct_usage}
         return {
             "conversation_id": row["conversation_id"],
             "ability": row["ability"],
@@ -491,7 +574,7 @@ def answer_questions(
             # with four times the tokens is visible here as a different trade
             # from the same score bought with one call -- which the score
             # alone cannot tell apart.
-            **token_counts(usage.usage_metadata),
+            **token_counts(totals),
             # The only record of what was looked at. The agent decides its own
             # searches, so unlike a fixed retrieval there is nothing settled
             # before the question is seen that could be written down instead.
@@ -503,6 +586,8 @@ def answer_questions(
         rows, work, out=out, workers=workers, verb="answered"
     )
 
+    if beam_arm == TURNS_ONLY:
+        require_turns_only()  # Also fail if a concurrent build populated the catalog.
     blank = sum(1 for r in results if not r["response"].strip())
     logger.info("Wrote %d answer(s) in %.0fs -> %s", len(results), seconds, out)
     if blank:
@@ -526,7 +611,9 @@ def load_answers(
             "--skip-ingest --skip-semantic"
         )
     with path.open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+        rows = [json.loads(line) for line in handle if line.strip()]
+    _answer_settings(rows)
+    return rows
 
 
 def question_key(row: dict[str, Any]) -> str:
@@ -566,24 +653,19 @@ def _require_one_question_set(
 
 
 def _answer_settings(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """What the agent answered under, for the summary.
-
-    A list rather than a value per key, because a mixed answers file is a real
-    possibility -- appending a re-run of a few questions under a larger tool
-    budget is the obvious way to patch a partial run, and a summary claiming
-    the whole file used one setting would hide that. Older files predate these
-    keys and report ``unrecorded``.
-    """
-    settings: dict[str, Any] = {}
-    for key in (
-        "react_max_conversation_observation_chars",
-        "react_max_observation_chars",
-        "react_max_tool_calls",
-        "reader_model",
-        "reader_model_non_reasoning",
-    ):
-        seen = sorted({str(r.get(key, "unrecorded")) for r in rows})
-        settings[key] = seen[0] if len(seen) == 1 else seen
+    """Never label legacy or mixed rows with the first answer's identity."""
+    if not rows:
+        raise ValueError("Empty BEAM answer set")
+    for row in rows:
+        if row.get("beam_arm") not in BEAM_ARMS:
+            raise ValueError("Missing or invalid beam_arm in BEAM answers")
+        model = row.get("reader_model")
+        if not isinstance(model, str) or not model.strip() or model == "unrecorded":
+            raise ValueError("Missing or invalid reader_model in BEAM answers")
+    settings = {key: rows[0][key] for key in _ANSWER_FIELDS if key in rows[0]}
+    for key in _ANSWER_FIELDS:
+        if any(row.get(key) != settings.get(key) for row in rows):
+            raise ValueError(f"Mixed {key} in BEAM answers")
     return settings
 
 
@@ -610,6 +692,7 @@ def judge_answers(
     its questions actually ran.
     """
     rows = load_answers(scale, tag, results_dir)
+    settings = _answer_settings(rows)
     model = judge_model or DEFAULT_JUDGE_MODEL
     logger.info("Judging %d answer(s) with NeMo Gym's BEAM judge, %s", len(rows), model)
 
@@ -631,6 +714,8 @@ def judge_answers(
                 json.dumps(
                     {
                         **result,
+                        "beam_arm": settings["beam_arm"],
+                        "reader_model": settings["reader_model"],
                         "question": answer["question"],
                         "response": answer["response"],
                         "difficulty": answer["difficulty"],
@@ -658,7 +743,7 @@ def judge_answers(
         # Read off the answers rather than taken as an argument: judging does
         # not choose the budget the answers were produced under, and a summary
         # naming one they were not produced by is worse than naming none.
-        **_answer_settings(rows),
+        **settings,
         "judge_model": model,
         "judge_prompt": JUDGE_PROMPT,
         # A reply Gym could not read as a score counts as 0 for that rubric
@@ -667,8 +752,12 @@ def judge_answers(
         # How each scored conversation's graph was built. On the summary and
         # not in a note somewhere, because the settings change what the agent
         # can retrieve, and two runs built differently are not two runs.
-        "graphs": _graph_provenance(
-            sorted({r["conversation_id"] for r in results}, key=int), scale
+        "graphs": (
+            _graph_provenance(
+                sorted({r["conversation_id"] for r in results}, key=int), scale
+            )
+            if settings["beam_arm"] == AO_HYBRID
+            else {}
         ),
         "ability_means": ability_means(scored),
         "overall": overall(scored),
@@ -812,6 +901,7 @@ def run_rounds(
     scale: str,
     rounds: int,
     tag: str,
+    beam_arm: str = AO_HYBRID,
     ids: Sequence[str] | None = None,
     judge_model: str | None = None,
     workers: int = 4,
@@ -839,6 +929,7 @@ def run_rounds(
         logger.info("Round %d of %d (%s)", index, rounds, round_tag)
         logger.info("%s", "=" * 62)
         answered = answer_questions(
+            beam_arm=beam_arm,
             scale=scale,
             ids=ids,
             workers=workers,
@@ -856,6 +947,9 @@ def run_rounds(
         )
         per_round[-1]["answered"] = answered
 
+    settings = _answer_settings(per_round)
+    if settings["beam_arm"] != beam_arm:
+        raise ValueError("Scored beam_arm differs from requested arm")
     expected = load_questions(scale, ids)
     if limit is not None:
         expected = expected[:limit]
@@ -870,7 +964,9 @@ def run_rounds(
         "round_tags": [f"{tag}_r{i}" for i in range(1, rounds + 1)],
         "round_overalls": [round(v, 4) for v in overalls],
         "questions_failed": sum(s["questions_failed"] for s in per_round),
-        **{k: v for k, v in per_round[0].items() if k in _PINNED},
+        **settings,
+        "conversations": per_round[0]["conversations"],
+        "graphs": per_round[0]["graphs"],
         "judge_model": per_round[0]["judge_model"],
         "judge_prompt": per_round[0]["judge_prompt"],
         "judge_errors": sum(s["judge_errors"] for s in per_round),
@@ -906,15 +1002,14 @@ def run_rounds(
 
 
 #: Settings carried from a round's summary into the pooled one unchanged.
-_PINNED = (
+_ANSWER_FIELDS = (
+    "beam_arm",
+    "top_k",
+    "widen",
+    "max_output_tokens",
     "react_max_conversation_observation_chars",
     "react_max_observation_chars",
     "react_max_tool_calls",
     "reader_model",
     "reader_model_non_reasoning",
-    "conversations",
-    # Every round reads the same graphs -- a rebuild between rounds would
-    # already have failed the question-set check -- so the first round's
-    # record describes the pooled number too.
-    "graphs",
 )

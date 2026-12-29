@@ -25,6 +25,7 @@ Requirements, all from the environment so a run's command line stays what it was
 from __future__ import annotations
 
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -121,10 +122,9 @@ def reverify_command(
     rollouts: Path,
     output: Path,
     judge_model: str,
-    judge_api_key: str,
     extra: Sequence[str] = (),
 ) -> list[str]:
-    """The ``gym eval reverify`` invocation. The key is on the command line only here."""
+    """The ``gym eval reverify`` invocation. Resolve credentials in Gym, never in argv."""
     binary = gym_dir / ".venv" / "bin" / "gym"
     return [
         str(binary) if binary.is_file() else "gym",
@@ -141,7 +141,12 @@ def reverify_command(
         "--output",
         str(output),
         "--overwrite",
-        f"+judge_api_key={judge_api_key}",
+        # --model-type registers a policy server even on reverify. It needs
+        # a reachable base URL for startup, but must not generate any answers.
+        "++policy_base_url=${judge_base_url}",
+        "++policy_api_key=unused",
+        "++policy_model_name=unused",
+        "+judge_api_key=${oc.env:JUDGE_API_KEY}",
         f"+judge_model_name={judge_model}",
         *extra,
     ]
@@ -178,6 +183,84 @@ def read_scored(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _validate_scores(inputs: Path, rows: list[dict[str, Any]]) -> None:
+    """Never trade a missing item for a duplicate, or a judge error for a zero."""
+    expected = {}
+    for line in inputs.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        meta = json.loads(line)["verifier_metadata"]
+        key = (
+            str(meta["conversation_id"]),
+            meta["ability"],
+            int(meta["question_index"]),
+        )
+        if key in expected:
+            raise RuntimeError(f"Duplicate BEAM input: {key}")
+        expected[key] = len(meta["rubric"])
+    if not expected or len(rows) != len(expected):
+        raise RuntimeError(
+            f"Gym scored {len(rows)} of {len(expected)} answers; check the judge failure sidecar."
+        )
+    for row in rows:
+        key = (row["conversation_id"], row["ability"], row["question_index"])
+        if key not in expected:
+            raise RuntimeError(f"Duplicate or unexpected Gym result: {key}")
+        scores = row["nuggets"]
+        if (
+            row["n_judge_parse_failed"]
+            or not isinstance(scores, list)
+            or not scores
+            or len(scores) != expected.pop(key)
+            or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in scores)
+        ):
+            raise RuntimeError(f"Invalid or incomplete Gym rubric scores: {key}")
+        if not math.isclose(row["nugget_mean"], mean(scores), abs_tol=1e-8):
+            raise RuntimeError(f"Inconsistent Gym rubric mean: {key}")
+        reward = row["nugget_mean"]
+        if row["ability"] == "event_ordering":
+            reward = (row["ordering"] or {}).get("tau_norm")
+        if (
+            type(reward) not in (int, float)
+            or not 0 <= reward <= 1
+            or not math.isclose(row["score"], reward, abs_tol=1e-8)
+        ):
+            raise RuntimeError(f"Inconsistent Gym reward: {key}")
+
+
+def _validate_rollouts(rollouts: Path, scored: Path) -> None:
+    """Bind every verdict to its actual answer and task, not just a row count."""
+    expected = [
+        json.loads(line) for line in rollouts.read_text(encoding="utf-8").splitlines()
+    ]
+    seen = set()
+    with scored.open(encoding="utf-8") as stream:
+        for line in stream:
+            raw = json.loads(line)
+            index = raw.get("_ng_task_index")
+            if (
+                type(index) is not int
+                or not 0 <= index < len(expected)
+                or index in seen
+                or raw.get("_ng_rollout_index") != 0
+                or raw.get("mask_sample")
+                or raw.get("failure_kind")
+            ):
+                raise RuntimeError(f"Invalid Gym rollout: {index}")
+            seen.add(index)
+            task = expected[index]
+            meta = raw["verifier_metadata"]
+            output = raw["response"]["output"]
+            if (
+                any(meta.get(k) != v for k, v in task["verifier_metadata"].items())
+                or len(output) != 1
+                or len(output[0]["content"]) != 1
+                or output[0]["content"][0]["text"]
+                != task["response"]["output"][0]["content"][0]["text"]
+            ):
+                raise RuntimeError(f"Gym changed BEAM task or answer at index {index}")
+
+
 def score_answers(
     scale: str,
     tag: str,
@@ -207,26 +290,27 @@ def score_answers(
         rollouts=rollouts.resolve(),
         output=scored_path.resolve(),
         judge_model=judge_model,
-        judge_api_key=key,
         extra=shlex.split(os.environ.get("GYM_REVERIFY_ARGS", "")),
     )
     log = out_dir / f"{tag}_gym_reverify.log"
     with log.open("w", encoding="utf-8") as handle:
         done = subprocess.run(
-            command, cwd=gym_dir, stdout=handle, stderr=subprocess.STDOUT, check=False
+            command,
+            cwd=gym_dir,
+            env={**os.environ, "JUDGE_API_KEY": key},
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            check=False,
         )
     if done.returncode != 0 or not scored_path.is_file():
         raise RuntimeError(
             f"gym eval reverify failed (exit {done.returncode}); see {log}"
         )
 
+    failures = scored_path.with_name(f"{tag}_gym_scored_failures.jsonl")
+    if failures.exists() and failures.stat().st_size:
+        raise RuntimeError(f"Gym reported failed verifications: {failures}")
     rows = read_scored(scored_path)
-    answered = sum(
-        1 for line in inputs.read_text(encoding="utf-8").splitlines() if line.strip()
-    )
-    if len(rows) != answered:
-        raise RuntimeError(
-            f"Gym scored {len(rows)} of {answered} answers; the rest hit judge failures "
-            f"and are listed beside {scored_path}. Re-run rather than score the survivors."
-        )
+    _validate_scores(inputs, rows)
+    _validate_rollouts(rollouts, scored_path)
     return rows

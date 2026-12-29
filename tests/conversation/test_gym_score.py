@@ -63,11 +63,14 @@ def test_the_command_uses_the_upstream_preset_and_the_chosen_judge(tmp_path) -> 
         rollouts=tmp_path / "r.jsonl",
         output=tmp_path / "o.jsonl",
         judge_model="azure/openai/gpt-4.1-mini",
-        judge_api_key="k",
         extra=["+x=1"],
     )
     assert command[command.index("--config") + 1] == gym_score.PRESET
     assert "+judge_model_name=azure/openai/gpt-4.1-mini" in command
+    assert "++policy_base_url=${judge_base_url}" in command
+    assert "++policy_model_name=unused" in command
+    assert "++policy_api_key=unused" in command
+    assert "+judge_api_key=${oc.env:JUDGE_API_KEY}" in command
     assert command[-1] == "+x=1"
 
 
@@ -96,6 +99,8 @@ def test_a_question_gym_masked_fails_the_run(tmp_path, monkeypatch) -> None:
             "conversation_id": "1",
             "ability": "abstention",
             "question_index": i,
+            "beam_arm": "full-context",
+            "reader_model": "reader-a",
             "question": "q",
             "rubric": ["r"],
             "response": "a",

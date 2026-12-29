@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CORPORA",
     "DEFAULT_REVISION",
+    "EVAL_USER",
     "ingest_conversations",
     "ingest_corpus",
     "scope_for",
@@ -55,6 +56,9 @@ __all__ = [
 #: Where the seed scripts put corpora, one directory per corpus and one
 #: subdirectory per revision.
 DATASETS_DIR = Path(__file__).resolve().parents[2] / "datasets"
+
+# AO authorizes turn and graph reads against the upload's owner.
+EVAL_USER = "auto-ontology-eval"
 
 #: Which source format reads each corpus. BEAM ships the two-party ``chat``
 #: format, where a user asks and an assistant answers, and is keyed by the
@@ -168,6 +172,7 @@ def ingest_conversations(
     """
     from auto_ontology.conversations.ingest import run_conversation_ingest
     from auto_ontology.conversations.sources import create_source
+    from auto_ontology.dal.conversation_uploads import fail_upload, start_upload
 
     reader = create_source(source, root)
     targets = list(ids) if ids is not None else reader.get_conversations()
@@ -177,9 +182,22 @@ def ingest_conversations(
         conversation = reader.read(conversation_id)
         database_name = scope(conversation_id)
         started = time.monotonic()
-        written = run_conversation_ingest(
-            conversation, database_name=database_name, reset=reset
-        )
+        upload = start_upload(
+            database_name=database_name,
+            conversation_id=conversation_id,
+            file_name=f"{conversation_id}.json",
+            size_bytes=0,  # A parsed conversation, not a file upload.
+            uploaded_by=EVAL_USER,
+            replace=True,
+        ).upload
+        try:
+            written = run_conversation_ingest(
+                conversation, database_name=database_name, reset=reset
+            )
+            _finish_eval_upload(upload, written)
+        except Exception:
+            fail_upload(upload, error="Evaluation transcript ingest failed")
+            raise
         total += written
         logger.info(
             "[%d/%d] %s: %d turns in %.1fs",
@@ -191,6 +209,30 @@ def ingest_conversations(
         )
     logger.info("Ingested %d turn(s) across %d conversation(s)", total, len(targets))
     return total
+
+
+def _finish_eval_upload(upload: dict, turns: int) -> None:
+    """Publish ownership without enqueuing a background graph build.
+
+    AO's finish_ingest sets INGESTED, the app's graph queue. Eval owns the
+    semantic stage itself, and for turns-only that stage must never run.
+    """
+    from sqlalchemy import update
+    from auto_ontology.dal.schema import ConversationUploadStatus, conversation_upload
+    from auto_ontology.dal.session import store, write_transaction
+
+    columns = conversation_upload.c
+    with write_transaction():
+        updated = store().query_write(
+            update(conversation_upload)
+            .where(
+                columns.id == upload["id"], columns.uploaded_at == upload["uploaded_at"]
+            )
+            .values(status=ConversationUploadStatus.READY.value, turns=turns)
+            .returning(columns.id)
+        )
+        if not updated:
+            raise RuntimeError("Evaluation transcript upload was superseded")
 
 
 def main() -> int:

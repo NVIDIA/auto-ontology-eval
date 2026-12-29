@@ -63,6 +63,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from auto_ontology_eval.beam.arms import AO_HYBRID, BEAM_ARMS, FULL_CONTEXT, TURNS_ONLY
+
 logger = logging.getLogger("pipeline")
 
 #: The ``--database-name`` values that run over transcripts rather than tables.
@@ -447,7 +449,13 @@ def stage_benchmark(
 #: way to ask argparse what a group holds is to parse something. A test keeps
 #: it honest, so a flag added below and forgotten here is a failure rather
 #: than a flag that goes quietly unchecked on a SQL run.
-_CONVERSATION_ARGUMENTS = ("scale", "conversations", "verify", "subject_agent")
+_CONVERSATION_ARGUMENTS = (
+    "scale",
+    "conversations",
+    "verify",
+    "subject_agent",
+    "beam_arm",
+)
 
 
 def benchmark_names() -> str:
@@ -471,6 +479,12 @@ def _add_conversation_arguments(parser: argparse.ArgumentParser) -> None:
         "rubric judge -- the same three stages and skip flags as a SQL run. "
         "Which judge and how many rounds are scored are the benchmark's own "
         "and are not options here -- see auto_ontology_eval/beam/config.py.",
+    )
+    group.add_argument(
+        "--beam-arm",
+        choices=BEAM_ARMS,
+        default=AO_HYBRID,
+        help="Reader evidence: raw sessions, graphless turn search, or AO graph + turns (default).",
     )
     group.add_argument(
         "--scale",
@@ -649,6 +663,7 @@ def stage_conversation_benchmark(
     limit: int | None,
     conversations: Sequence[str] | None = None,
     results_dir: Path | None = None,
+    beam_arm: str = AO_HYBRID,
 ) -> None:
     """Answer the benchmark's probing questions, then score them.
 
@@ -675,6 +690,7 @@ def stage_conversation_benchmark(
 
     _banner(3, f"{setup.name}, {setup.rounds} round(s) ({scale})")
     run_rounds(
+        beam_arm=beam_arm,
         scale=scale,
         rounds=setup.rounds,
         tag="agent",
@@ -862,7 +878,7 @@ def main(argv: list[str] | None = None) -> None:
 
     load_env()
 
-    if not args.skip_migrate:
+    if not args.skip_migrate and args.beam_arm != FULL_CONTEXT:
         from auto_ontology_eval.catalog_migrations import ensure_current
 
         ensure_current()
@@ -875,11 +891,15 @@ def main(argv: list[str] | None = None) -> None:
             if args.conversations
             else None
         )
-        if not args.skip_ingest:
+        if not args.skip_ingest and args.beam_arm != FULL_CONTEXT:
+            if args.beam_arm == TURNS_ONLY:
+                from auto_ontology_eval.beam.arms import require_turns_only
+
+                require_turns_only()  # Refuse a stale catalog before writing turns.
             stage_conversation_ingest(
                 scale=args.scale, ids=conversations, reset=not args.no_reset
             )
-        if not args.skip_semantic:
+        if not args.skip_semantic and args.beam_arm == AO_HYBRID:
             stage_conversation_semantic(
                 setup=setup,
                 scale=args.scale,
@@ -893,11 +913,8 @@ def main(argv: list[str] | None = None) -> None:
                 setup=setup,
                 scale=args.scale,
                 concurrency=args.eval_workers,
-                # The arm names the output and --run-dir separates one run of
-                # it from the next, as RUN_LABEL and --run-dir do on the SQL
-                # side. Nothing is named by hand, so a run cannot be filed
-                # under a label that describes a configuration it was not
-                # produced with.
+                # The tag remains agent_r1; use separate run directories.
+                beam_arm=args.beam_arm,
                 results_dir=Path(args.run_dir) if args.run_dir else None,
                 limit=args.limit,
                 conversations=conversations,

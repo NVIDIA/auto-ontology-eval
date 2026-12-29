@@ -7,6 +7,8 @@ import json
 from auto_ontology_eval.beam import gym_export
 
 ANSWER = {
+    "beam_arm": "turns-only",
+    "reader_model": "reader-a",
     "conversation_id": "3",
     "ability": "event_ordering",
     "question_index": 1,
@@ -27,6 +29,8 @@ def test_rollout_row_carries_the_answer_and_the_rubric() -> None:
     )
     assert row["response"]["output"][0]["content"][0]["text"] == "first\nsecond"
     assert row["_ng_task_index"] == 4
+    assert (meta["beam_arm"], meta["reader_model"]) == ("turns-only", "reader-a")
+    assert row["response"]["model"] == "reader-a"
 
 
 def test_rollout_response_is_a_valid_gym_response() -> None:

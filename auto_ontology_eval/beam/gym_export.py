@@ -16,7 +16,7 @@ from a NeMo Gym checkout.
 
 The agent's answer is the only thing taken from the answers file besides the rubric
 and the question's identity. The conversation history is not put into the prompt:
-this system answers from its graph, so the prompt is the bare question, which Gym's
+regardless of the reader, the prompt is the bare question, which Gym's
 judge never reads anyway (upstream's judge sees only the rubric item and the answer).
 """
 
@@ -50,6 +50,7 @@ def inputs_row(answer: dict[str, Any], scale: str, index: int) -> dict[str, Any]
             "question_index": int(answer["question_index"]),
             "question": answer["question"],
             "rubric": list(answer["rubric"]),
+            **{k: answer[k] for k in ("beam_arm", "reader_model") if k in answer},
         },
         "agent_ref": _AGENT_REF,
         "_ng_task_index": index,
@@ -64,7 +65,7 @@ def rollout_row(answer: dict[str, Any], scale: str, index: int) -> dict[str, Any
         "response": {
             "id": f"resp_{index}",
             "created_at": 0.0,
-            "model": "auto-ontology-agent",
+            "model": answer.get("reader_model", "auto-ontology-agent"),
             "object": "response",
             "output": [
                 {
@@ -101,6 +102,9 @@ def export(
 
     results_dir = RESULTS_DIR if results_dir is None else results_dir
     answers = load_answers(scale, tag, results_dir)
+    readers = {(a.get("beam_arm"), a.get("reader_model")) for a in answers}
+    if len(readers) != 1 or any(bool(arm) != bool(model) for arm, model in readers):
+        raise ValueError("Expected one BEAM arm and reader per export")
     out = out_dir or answers_path(scale, tag, results_dir).parent
     out.mkdir(parents=True, exist_ok=True)
     inputs_path = out / f"{tag}_gym_inputs.jsonl"
