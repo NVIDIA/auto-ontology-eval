@@ -8,7 +8,8 @@ The seed fills each BEAVER question's evidence from the benchmark's domain
 knowledge, and both arms see it: the schema-only arm in its prompt, the
 ontology arm from the task's ``evidence`` field. The BEAVER leaderboard's
 Setting 0 gives no hints. BIRD's evidence is part of its standard setting, so
-the option is refused there.
+the option is refused there. ``--beaver-setting`` gives the hints of one
+leaderboard setting in the evidence's place.
 """
 
 from __future__ import annotations
@@ -35,6 +36,13 @@ QUESTION = {
     "evidence": "rooms: FCLT_ROOMS.ROOM_COUNT",
     "SQL": "SELECT 1",
     "difficulty": "base",
+    "annotations": {
+        "tables": ["FCLT_BUILDING", "FCLT_ROOMS"],
+        "join_keys": [["FCLT_BUILDING.KEY", "FCLT_ROOMS.BUILDING_KEY"]],
+        "column_mapping": {"rooms": ["FCLT_ROOMS.ROOM_COUNT"]},
+        "domain_knowledge": ['"building 7" is predicated by "BUILDING_NUMBER = 7"'],
+        "sub_questions": ["Which building is building 7?"],
+    },
 }
 
 
@@ -87,6 +95,87 @@ def test_build_gym_tasks_offers_no_evidence_for_beaver_only(
     with pytest.raises(SystemExit):
         build_gym_tasks.main()
     assert "only for beaverbench, not bird" in capsys.readouterr().err
+
+
+SCHEMA_LINKING = (
+    "Tables: FCLT_BUILDING, FCLT_ROOMS\n\n"
+    "Join keys:\n- FCLT_BUILDING.KEY = FCLT_ROOMS.BUILDING_KEY\n\n"
+    'Column mapping:\n- "rooms": FCLT_ROOMS.ROOM_COUNT'
+)
+
+
+def test_beaver_setting_1_gives_the_schema_linking_annotations(root: Path) -> None:
+    [record] = build_records(
+        DATASETS["beaverbench"], root, "auto_ontology", beaver_setting=1
+    )
+
+    assert record["evidence"] == SCHEMA_LINKING
+    assert f"### Evidence\n{SCHEMA_LINKING}" in _prompt(record)
+
+
+def test_beaver_setting_2_adds_domain_knowledge_and_sub_questions(
+    root: Path,
+) -> None:
+    [record] = build_records(
+        DATASETS["beaverbench"], root, "auto_ontology", beaver_setting=2
+    )
+
+    assert record["evidence"] == (
+        f"{SCHEMA_LINKING}\n\n"
+        'Domain knowledge:\n- "building 7" is predicated by "BUILDING_NUMBER = 7"'
+        "\n\nSub-questions:\n1. Which building is building 7?"
+    )
+
+
+def test_beaver_setting_0_gives_no_hints(root: Path) -> None:
+    [record] = build_records(
+        DATASETS["beaverbench"], root, "auto_ontology", beaver_setting=0
+    )
+
+    assert record["evidence"] == ""
+    assert "Evidence" not in _prompt(record)
+
+
+def test_beaver_setting_refuses_a_question_seeded_without_annotations(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "datasets" / "beaverbench" / "evaluation.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps([{k: v for k, v in QUESTION.items() if k != "annotations"}])
+    )
+
+    with pytest.raises(ValueError, match="re-seed"):
+        list(
+            build_records(
+                DATASETS["beaverbench"], tmp_path, "auto_ontology", beaver_setting=1
+            )
+        )
+
+
+def test_main_offers_beaver_setting_for_beaver_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = main._parse_args(["--database-name", "beaverbench", "--beaver-setting", "2"])
+    assert args.beaver_setting == 2
+
+    with pytest.raises(SystemExit):
+        main._parse_args(["--database-name", "bird", "--beaver-setting", "2"])
+    assert (
+        "--beaver-setting is only for beaverbench, not bird" in capsys.readouterr().err
+    )
+
+    with pytest.raises(SystemExit):
+        main._parse_args(
+            [
+                "--database-name",
+                "beaverbench",
+                "--no-evidence",
+                "--beaver-setting",
+                "1",
+            ]
+        )
+    assert "cannot be combined" in capsys.readouterr().err
 
 
 def test_react_tasks_carry_the_task_in_the_activation_metadata(root: Path) -> None:

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from auto_ontology_eval.gym.tasks import (
     ARMS,
+    BEAVER_SETTINGS,
     DATASETS,
     EVIDENCE_OPTIONAL,
     build_records,
@@ -41,14 +42,28 @@ def main() -> None:
         help="leave BEAVER's evidence (its domain-knowledge hints) out of both "
         "arms, as the BEAVER leaderboard's Setting 0 does; beaverbench only",
     )
+    parser.add_argument(
+        "--beaver-setting",
+        type=int,
+        choices=BEAVER_SETTINGS,
+        default=None,
+        help="give both arms the hints of this BEAVER leaderboard setting instead "
+        "of the evidence; beaverbench only",
+    )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--end-index", type=int, default=None)
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
-    if args.no_evidence and args.dataset not in EVIDENCE_OPTIONAL:
-        only = ", ".join(sorted(EVIDENCE_OPTIONAL))
-        parser.error(f"--no-evidence is only for {only}, not {args.dataset}")
+    for flag, used in (
+        ("--no-evidence", args.no_evidence),
+        ("--beaver-setting", args.beaver_setting is not None),
+    ):
+        if used and args.dataset not in EVIDENCE_OPTIONAL:
+            only = ", ".join(sorted(EVIDENCE_OPTIONAL))
+            parser.error(f"{flag} is only for {only}, not {args.dataset}")
+    if args.no_evidence and args.beaver_setting is not None:
+        parser.error("--no-evidence and --beaver-setting cannot be combined")
 
     root = Path(__file__).resolve().parent.parent
     spec = DATASETS[args.dataset]
@@ -62,6 +77,7 @@ def main() -> None:
             args.arm,
             descriptions=not args.no_descriptions,
             evidence=not args.no_evidence,
+            beaver_setting=args.beaver_setting,
             limit=args.limit,
             start_index=args.start_index,
             end_index=args.end_index,

@@ -166,6 +166,21 @@ knowledge, and both arms see it by default. The leaderboard's Setting 0 gives no
 hints, so pass `--no-evidence` to `main.py` or `scripts/build_gym_tasks.py` for
 a number comparable with it. Only `beaverbench` takes the flag.
 
+For the leaderboard's other settings, pass `--beaver-setting 1` or `2` instead.
+The seed stores each question's BEAVER annotations under `annotations`, and the
+setting decides which reach both arms in place of the evidence:
+
+| Setting | Hints given |
+|---|---|
+| 0 | None (same as `--no-evidence`) |
+| 1 | Tables, join keys, column mapping |
+| 2 | Setting 1, plus domain knowledge and sub-questions |
+
+BEAVER's `sub_sqls` are not stored: each is a working query for part of the
+question, often nearly the whole gold SQL. An `evaluation.json` seeded before
+annotations were stored must be re-seeded, e.g.
+`uv run python scripts/seed/seed_beaverbench.py --domains dw --sample 300 --tasks-only --no-metadata --no-write-env`.
+
 ## Notes
 
 - Only `ex_acc` is ported, not the official BEAVER coarse/fine-grained

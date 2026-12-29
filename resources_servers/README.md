@@ -106,7 +106,8 @@ Postgres), `beaverbench` (MySQL). Output is deterministic, so regenerating is
 safe. `--limit N` takes a prefix; `--start-index` / `--end-index` slice, so a
 long run can be sharded or resumed. `--no-evidence` (`beaverbench` only) leaves
 each question's evidence out of both arms, as the BEAVER leaderboard's Setting 0
-does.
+does. `--beaver-setting {0,1,2}` (`beaverbench` only) gives both arms that
+leaderboard setting's hints instead.
 
 Each build overwrites `data/tasks.jsonl`, which is the file the server config
 points at. That is deliberate: a per-dataset filename meant the config had to

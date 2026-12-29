@@ -132,6 +132,51 @@ DATASETS: dict[str, DatasetSpec] = {
 # setting, so the other datasets always keep theirs.
 EVIDENCE_OPTIONAL = frozenset({"beaverbench"})
 
+# The BEAVER leaderboard's Execution Accuracy settings: 0 gives no hints, 1 the
+# schema-linking annotations (tables, join keys, column mapping), 2 those plus
+# domain knowledge and the question's decomposition into sub-questions.
+BEAVER_SETTINGS = (0, 1, 2)
+
+
+def beaver_hints(question: dict[str, Any], setting: int) -> str:
+    """The hint text BEAVER *setting* gives for one seeded question."""
+    if setting not in BEAVER_SETTINGS:
+        raise ValueError(f"BEAVER setting must be one of {BEAVER_SETTINGS}")
+    if setting == 0:
+        return ""
+    annotations = question.get("annotations")
+    if annotations is None:
+        raise ValueError(
+            f"Question {question.get('question_id')!r} has no BEAVER annotations; "
+            "re-seed with scripts/seed/seed_beaverbench.py"
+        )
+    sections: list[str] = []
+    if tables := annotations.get("tables"):
+        sections.append("Tables: " + ", ".join(tables))
+    if join_keys := annotations.get("join_keys"):
+        sections.append(
+            "Join keys:\n" + "\n".join(f"- {' = '.join(pair)}" for pair in join_keys)
+        )
+    if mapping := annotations.get("column_mapping"):
+        sections.append(
+            "Column mapping:\n"
+            + "\n".join(
+                f'- "{phrase}": {", ".join(columns)}'
+                for phrase, columns in mapping.items()
+            )
+        )
+    if setting == 2:
+        if knowledge := annotations.get("domain_knowledge"):
+            sections.append(
+                "Domain knowledge:\n" + "\n".join(f"- {item}" for item in knowledge)
+            )
+        if sub_questions := annotations.get("sub_questions"):
+            sections.append(
+                "Sub-questions:\n"
+                + "\n".join(f"{i}. {sq}" for i, sq in enumerate(sub_questions, 1))
+            )
+    return "\n\n".join(sections)
+
 
 def load_questions(spec: DatasetSpec, root: Path) -> list[dict[str, Any]]:
     """Read a dataset's ``evaluation.json`` (a JSON array, not JSONL)."""
@@ -185,6 +230,7 @@ def build_records(
     *,
     descriptions: bool = True,
     evidence: bool = True,
+    beaver_setting: int | None = None,
     limit: int | None = None,
     start_index: int = 0,
     end_index: int | None = None,
@@ -196,6 +242,9 @@ def build_records(
 
     ``evidence=False`` leaves each question's evidence out of both arms. The
     command lines offer it only for the datasets in ``EVIDENCE_OPTIONAL``.
+
+    *beaver_setting* replaces the evidence with the hints that BEAVER
+    leaderboard setting gives (see :func:`beaver_hints`), in both arms.
     """
     questions = load_questions(spec, root)
     stop = end_index if end_index is not None else len(questions)
@@ -213,7 +262,10 @@ def build_records(
             schema = schema_cache[db_id]
 
         question = q["question"]
-        evidence_text = (q.get("evidence") or "").strip() if evidence else ""
+        if beaver_setting is not None:
+            evidence_text = beaver_hints(q, beaver_setting)
+        else:
+            evidence_text = (q.get("evidence") or "").strip() if evidence else ""
         # question_id is an int on BIRD/WWI but a string like "FDA0002" on
         # FDABench, so the joinable key is always rendered as text.
         #

@@ -156,6 +156,7 @@ output. [`.env.example`](./.env.example) documents every variable.
 | `--run-dir DIR`                             | Keep a run's output; `runs/` is overwritten each time                        |
 | `--reuse-control`                           | Reuse a matching control run and rerun only the treatment                    |
 | `--no-evidence`                             | Drop BEAVER's domain hints, as its leaderboard's Setting 0 does              |
+| `--beaver-setting {0,1,2}`                  | Give BEAVER's hints for that leaderboard setting instead of its evidence     |
 
 A ten-question smoke run on an already-compiled BIRD:
 

@@ -101,6 +101,21 @@ def _evidence_from_domain_knowledge(domain_knowledge: Any) -> str:
     return "\n".join(lines)
 
 
+def _annotations_from_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """The leaderboard's Setting 1 and 2 annotations, parsed from their JSON text.
+
+    ``sub_sqls`` is left out: each one is a working query for part of the
+    question, often nearly the whole gold SQL.
+    """
+    return {
+        "tables": _parse_if_string(entry.get("tables"), list),
+        "join_keys": _parse_if_string(entry.get("join_keys"), list),
+        "column_mapping": _parse_if_string(entry.get("column_mapping"), dict),
+        "domain_knowledge": _parse_if_string(entry.get("domain_knowledge"), list),
+        "sub_questions": _parse_if_string(entry.get("sub_questions"), list),
+    }
+
+
 def _row_from_entry(entry: dict[str, Any], *, domain: str) -> dict[str, Any]:
     db_id = str(entry.get("db") or DOMAIN_DB[domain]).strip() or DOMAIN_DB[domain]
     return {
@@ -112,6 +127,7 @@ def _row_from_entry(entry: dict[str, Any], *, domain: str) -> dict[str, Any]:
         "difficulty": entry.get("detailed_category") or entry.get("category") or "",
         "category": entry.get("category") or "",
         "contains_domain_knowledge": entry.get("contains_domain_knowledge"),
+        "annotations": _annotations_from_entry(entry),
         "answer_raw": "",
         "answer": "",
     }

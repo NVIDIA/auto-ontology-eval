@@ -303,6 +303,7 @@ def stage_benchmark(
     value_anchors_csv: str | None = None,
     reuse_control: bool = False,
     evidence: bool = True,
+    beaver_setting: int | None = None,
     strict_column_order: bool = False,
 ) -> None:
     """Run the NeMo Gym benchmark: both arms over the dataset, then compare.
@@ -321,7 +322,8 @@ def stage_benchmark(
     ontology grounding -- which is why they are off unless asked for.
 
     *evidence* ``False`` leaves each question's evidence out of both arms, as
-    the BEAVER leaderboard's Setting 0 does.
+    the BEAVER leaderboard's Setting 0 does. *beaver_setting* gives both arms
+    the hints of that BEAVER leaderboard setting instead of the evidence.
     """
     from auto_ontology_eval.gym.compare import compare
     from auto_ontology_eval.gym.exec_match import (
@@ -367,6 +369,7 @@ def stage_benchmark(
                 root,
                 arm,
                 evidence=evidence,
+                beaver_setting=beaver_setting,
                 limit=limit,
                 start_index=start_index,
                 end_index=end_index,
@@ -811,6 +814,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "as the BEAVER leaderboard's Setting 0 does. beaverbench only."
         ),
     )
+    parser.add_argument(
+        "--beaver-setting",
+        type=int,
+        choices=(0, 1, 2),
+        default=None,
+        help=(
+            "Give both arms the hints of this BEAVER leaderboard setting instead "
+            "of the evidence: 0 none, 1 tables, join keys and column mapping, "
+            "2 those plus domain knowledge and sub-questions. beaverbench only."
+        ),
+    )
     extra_prompts = parser.add_argument_group(
         "extra prompts (ontology arm only)",
         "Question-keyed inputs attached to the ontology arm's payload. The "
@@ -848,12 +862,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     # Checked here, not when the tasks are built: that comes after the ingest
     # and the semantic compile.
-    if args.no_evidence:
-        from auto_ontology_eval.gym.tasks import EVIDENCE_OPTIONAL
+    from auto_ontology_eval.gym.tasks import EVIDENCE_OPTIONAL
 
-        if args.database_name not in EVIDENCE_OPTIONAL:
+    for flag, used in (
+        ("--no-evidence", args.no_evidence),
+        ("--beaver-setting", args.beaver_setting is not None),
+    ):
+        if used and args.database_name not in EVIDENCE_OPTIONAL:
             only = ", ".join(sorted(EVIDENCE_OPTIONAL))
-            parser.error(f"--no-evidence is only for {only}, not {args.database_name}")
+            parser.error(f"{flag} is only for {only}, not {args.database_name}")
+    if args.no_evidence and args.beaver_setting is not None:
+        parser.error("--no-evidence and --beaver-setting cannot be combined")
     _reject_conversation_flags(parser, args)
     return args
 
@@ -932,6 +951,7 @@ def main(argv: list[str] | None = None) -> None:
             value_anchors_csv=args.value_anchors_csv,
             reuse_control=args.reuse_control,
             evidence=not args.no_evidence,
+            beaver_setting=args.beaver_setting,
             strict_column_order=args.strict_column_order,
         )
 
