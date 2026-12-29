@@ -158,6 +158,8 @@ def test_main_offers_beaver_setting_for_beaver_only(
 ) -> None:
     args = main._parse_args(["--database-name", "beaverbench", "--beaver-setting", "2"])
     assert args.beaver_setting == 2
+    assert main._parse_args(["--database-name", "beaverbench"]).beaver_setting == 0
+    assert main._parse_args(["--database-name", "bird"]).beaver_setting is None
 
     with pytest.raises(SystemExit):
         main._parse_args(["--database-name", "bird", "--beaver-setting", "2"])

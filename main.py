@@ -822,7 +822,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Give both arms the hints of this BEAVER leaderboard setting instead "
             "of the evidence: 0 none, 1 tables, join keys and column mapping, "
-            "2 those plus domain knowledge and sub-questions. beaverbench only."
+            "2 those plus domain knowledge and sub-questions. beaverbench only "
+            "(default there: 0)."
         ),
     )
     extra_prompts = parser.add_argument_group(
@@ -873,6 +874,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error(f"{flag} is only for {only}, not {args.database_name}")
     if args.no_evidence and args.beaver_setting is not None:
         parser.error("--no-evidence and --beaver-setting cannot be combined")
+    if args.database_name in EVIDENCE_OPTIONAL and args.beaver_setting is None:
+        args.beaver_setting = 0
     _reject_conversation_flags(parser, args)
     return args
 

@@ -48,7 +48,7 @@ def main() -> None:
         choices=BEAVER_SETTINGS,
         default=None,
         help="give both arms the hints of this BEAVER leaderboard setting instead "
-        "of the evidence; beaverbench only",
+        "of the evidence; beaverbench only (default there: 0)",
     )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--start-index", type=int, default=0)
@@ -64,6 +64,8 @@ def main() -> None:
             parser.error(f"{flag} is only for {only}, not {args.dataset}")
     if args.no_evidence and args.beaver_setting is not None:
         parser.error("--no-evidence and --beaver-setting cannot be combined")
+    if args.dataset in EVIDENCE_OPTIONAL and args.beaver_setting is None:
+        args.beaver_setting = 0
 
     root = Path(__file__).resolve().parent.parent
     spec = DATASETS[args.dataset]

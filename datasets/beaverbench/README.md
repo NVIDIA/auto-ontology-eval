@@ -161,18 +161,15 @@ reported both with and without empty-gold questions
 
 No LLM judge is involved.
 
-The seed script fills each question's `evidence` from BEAVER's domain
-knowledge, and both arms see it by default. The leaderboard's Setting 0 gives no
-hints, so pass `--no-evidence` to `main.py` or `scripts/build_gym_tasks.py` for
-a number comparable with it. Only `beaverbench` takes the flag.
-
-For the leaderboard's other settings, pass `--beaver-setting 1` or `2` instead.
-The seed stores each question's BEAVER annotations under `annotations`, and the
-setting decides which reach both arms in place of the evidence:
+`main.py` and `scripts/build_gym_tasks.py` run BEAVER in the leaderboard's
+Setting 0 by default: no hints. Pass `--beaver-setting 1` or `2` for the other
+settings; only `beaverbench` takes the flag. The seed stores each question's
+BEAVER annotations under `annotations`, and the setting decides which reach both
+arms:
 
 | Setting | Hints given |
 |---|---|
-| 0 | None (same as `--no-evidence`) |
+| 0 (default) | None (same as `--no-evidence`) |
 | 1 | Tables, join keys, column mapping |
 | 2 | Setting 1, plus domain knowledge and sub-questions |
 
