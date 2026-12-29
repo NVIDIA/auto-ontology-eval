@@ -116,6 +116,28 @@
       "python": "${workspaceFolder}/.venv/bin/python",
       "envFile": "${workspaceFolder}/.env",
       "justMyCode": false
+    },
+    {
+      "name": "Benchmark (BEAVER)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "--database-name",
+        "beaverbench",
+        "--skip-ingest",
+        "--skip-semantic",
+        "--reuse-control",
+        "--beaver-setting",
+        "0",
+        "--eval-workers",
+        "10"
+      ],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "envFile": "${workspaceFolder}/.env",
+      "justMyCode": false
     }
   ]
 }
