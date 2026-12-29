@@ -41,6 +41,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +58,6 @@ __all__ = [
 #: subdirectory per revision.
 DATASETS_DIR = Path(__file__).resolve().parents[2] / "datasets"
 
-# AO authorizes turn and graph reads against the upload's owner.
-EVAL_USER = "auto-ontology-eval"
-
 #: Which source format reads each corpus. BEAM ships the two-party ``chat``
 #: format, where a user asks and an assistant answers, and is keyed by the
 #: benchmark rather than by the format because a second ``chat`` corpus would
@@ -72,6 +70,11 @@ EVAL_USER = "auto-ontology-eval"
 CORPORA: dict[str, str] = {
     "beam": "chat",
 }
+
+#: The user every ingested transcript belongs to, and the one the benchmark
+#: asks as. Conversation memory is per user: the agent reads only the asking
+#: user's transcripts, and none when no user is named.
+EVAL_USER = "auto-ontology-eval"
 
 #: The revision each corpus is read at unless one is named. Per corpus rather
 #: than one default for all, because the revisions are not comparable: BEAM's
@@ -169,10 +172,11 @@ def ingest_conversations(
     *reset* clears a scope's vectors before reloading it, which is what makes
     a re-ingest after a parser change honest. Without it, turns that no longer
     exist keep answering searches.
+
+    Each transcript is written as :data:`EVAL_USER`'s, the user the benchmark
+    asks as: see :func:`_ingest_owned`.
     """
-    from auto_ontology.conversations.ingest import run_conversation_ingest
     from auto_ontology.conversations.sources import create_source
-    from auto_ontology.dal.conversation_uploads import fail_upload, start_upload
 
     reader = create_source(source, root)
     targets = list(ids) if ids is not None else reader.get_conversations()
@@ -182,22 +186,7 @@ def ingest_conversations(
         conversation = reader.read(conversation_id)
         database_name = scope(conversation_id)
         started = time.monotonic()
-        upload = start_upload(
-            database_name=database_name,
-            conversation_id=conversation_id,
-            file_name=f"{conversation_id}.json",
-            size_bytes=0,  # A parsed conversation, not a file upload.
-            uploaded_by=EVAL_USER,
-            replace=True,
-        ).upload
-        try:
-            written = run_conversation_ingest(
-                conversation, database_name=database_name, reset=reset
-            )
-            _finish_eval_upload(upload, written)
-        except Exception:
-            fail_upload(upload, error="Evaluation transcript ingest failed")
-            raise
+        written = _ingest_owned(conversation, database_name=database_name, reset=reset)
         total += written
         logger.info(
             "[%d/%d] %s: %d turns in %.1fs",
@@ -211,28 +200,38 @@ def ingest_conversations(
     return total
 
 
-def _finish_eval_upload(upload: dict, turns: int) -> None:
-    """Publish ownership without enqueuing a background graph build.
+def _ingest_owned(conversation: Any, *, database_name: str, reset: bool) -> int:
+    """Ingest *conversation* as :data:`EVAL_USER`'s transcript. Returns the turns written.
 
-    AO's finish_ingest sets INGESTED, the app's graph queue. Eval owns the
-    semantic stage itself, and for turns-only that stage must never run.
+    The library recalls a transcript only for the user whose upload row holds
+    it, and one written with no row is no one's, so the agent would find
+    nothing. The row is reserved before the turns are written and marked
+    ingested after, as an upload's is; the turns go through the same
+    ``run_conversation_ingest`` as before, so *reset* still decides whether
+    the conversation's old vectors are cleared first.
     """
-    from sqlalchemy import update
-    from auto_ontology.dal.schema import ConversationUploadStatus, conversation_upload
-    from auto_ontology.dal.session import store, write_transaction
+    from auto_ontology.conversations.ingest import run_conversation_ingest
+    from auto_ontology.dal import conversation_uploads as uploads
 
-    columns = conversation_upload.c
-    with write_transaction():
-        updated = store().query_write(
-            update(conversation_upload)
-            .where(
-                columns.id == upload["id"], columns.uploaded_at == upload["uploaded_at"]
-            )
-            .values(status=ConversationUploadStatus.READY.value, turns=turns)
-            .returning(columns.id)
+    upload = uploads.start_upload(
+        database_name=database_name,
+        conversation_id=conversation.conversation_id,
+        file_name=f"{conversation.conversation_id}.json",
+        size_bytes=sum(len(t.question) + len(t.answer) for t in conversation.turns),
+        uploaded_by=EVAL_USER,
+        replace=True,
+    ).upload
+    try:
+        written = run_conversation_ingest(
+            conversation, database_name=database_name, reset=reset
         )
-        if not updated:
-            raise RuntimeError("Evaluation transcript upload was superseded")
+    except BaseException as exc:
+        # Ctrl-C too: a row left ingesting refuses the next run for the
+        # ingest lease, an hour.
+        uploads.fail_upload(upload, error=(str(exc) or type(exc).__name__)[:500])
+        raise
+    uploads.finish_ingest(upload, turns=written)
+    return written
 
 
 def main() -> int:

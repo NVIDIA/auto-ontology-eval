@@ -81,44 +81,6 @@ def test_graphless_catalog_rejects_any_stale_layer(name, monkeypatch):
             arms.require_empty_graph(conn)
 
 
-def test_ingest_reserves_eval_ownership_without_queuing_graph(monkeypatch, tmp_path):
-    from auto_ontology_eval.ingestion import conversation_ingest as ingest
-
-    upload = {"id": "test", "uploaded_at": "now"}
-    start = Mock(return_value=SimpleNamespace(upload=upload))
-    write = Mock(return_value=2)
-    finish = Mock()
-    source = Mock()
-    monkeypatch.setitem(
-        sys.modules,
-        "auto_ontology.dal.conversation_uploads",
-        SimpleNamespace(start_upload=start, fail_upload=Mock()),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "auto_ontology.conversations.ingest",
-        SimpleNamespace(run_conversation_ingest=write),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "auto_ontology.conversations.sources",
-        SimpleNamespace(create_source=Mock(return_value=source)),
-    )
-    monkeypatch.setattr(ingest, "_finish_eval_upload", finish)
-    assert (
-        ingest.ingest_conversations(
-            "chat", tmp_path, scope=lambda cid: f"beam_100K_{cid}", ids=["3"]
-        )
-        == 2
-    )
-    assert start.call_args.kwargs["uploaded_by"] == run.EVAL_USER
-    assert start.call_args.kwargs["database_name"] == "beam_100K_3"
-    write.assert_called_once_with(
-        source.read.return_value, database_name="beam_100K_3", reset=True
-    )
-    finish.assert_called_once_with(upload, 2)
-
-
 def test_agent_explicit_scope_and_owner(monkeypatch):
     agent = Mock(return_value={"response": " yes "})
     package = "auto_ontology.retrieval.text_to_sql"

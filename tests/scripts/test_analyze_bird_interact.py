@@ -21,7 +21,7 @@ def _record(agent: str | None, **fields) -> dict:
 
 def test_coin_usage_is_split_by_agent_with_lookups_for_the_unified_one() -> None:
     records = [
-        _record(None),
+        _record("schema_only"),
         _record(
             "unified",
             lookups={"knowledge": 3, "information": 1},
@@ -31,12 +31,12 @@ def test_coin_usage_is_split_by_agent_with_lookups_for_the_unified_one() -> None
 
     text = "\n".join(coin_usage_lines(records))
 
-    assert "coordinator  n=  1" in text
+    assert "schema_only  n=  1" in text
     assert "unified      n=  1" in text
     assert "coins by tool: ask_user=2.00  submit_sql=6.00" in text
     assert "lookups: 4.00/task, 4.00 before the first ask" in text
     assert "lookups: -" in text
 
 
-def test_c_interact_records_have_no_coin_usage() -> None:
-    assert coin_usage_lines([{"max_turn": 5, "phase1_passed": True}]) == []
+def test_records_without_a_budget_have_no_coin_usage() -> None:
+    assert coin_usage_lines([{"phase1_passed": True}]) == []

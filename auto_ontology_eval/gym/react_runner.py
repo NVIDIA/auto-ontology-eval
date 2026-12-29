@@ -71,7 +71,6 @@ def run(task: dict[str, Any]) -> dict[str, Any]:
     ctx = ToolContext(
         connectors=[connectors[database]],
         database_name=database,
-        numeric_type_alignment=False,
         information_answers=False,
         question=task["question"],
     )
