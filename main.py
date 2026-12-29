@@ -406,6 +406,16 @@ def stage_benchmark(
                     "Existing control output does not match current tasks or scoring; rerunning: %s",
                     out,
                 )
+        # Gym also caches the collated metrics beside the output, under
+        # <output stem>/preprocessed_datasets/, and aborts the same way when an
+        # earlier run of the arm left metrics for different tasks there.
+        prepared = (root / out).with_suffix("") / "preprocessed_datasets"
+        for stale in (
+            *prepared.glob("*_metrics.json"),
+            *prepared.glob("*_metrics_conflict.json"),
+        ):
+            logger.info("Removing stale %s", stale)
+            stale.unlink()
         env = {**os.environ, "GYM_CONCURRENCY": str(concurrency)}
         if scoring is not None:
             env[STRICT_COLUMN_ORDER_ENV] = "1" if strict else "0"
