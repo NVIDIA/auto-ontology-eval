@@ -318,9 +318,9 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
             calculation=False,
             information=False,
             conversation=True,
-            # The agent takes the database it works on from here, and it is
-            # what scopes the conversation search.
-            path_state={"target_db": scope},
+            # Only a top-level target marks this database as explicitly chosen.
+            # A target in path_state alone leaves all of EVAL_USER's uploads searchable.
+            target_db=scope,
             connectors=[],
             prediction=False,
         )
