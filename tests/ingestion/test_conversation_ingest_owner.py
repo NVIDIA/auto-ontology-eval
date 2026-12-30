@@ -138,6 +138,6 @@ def test_beam_asks_as_the_user_its_transcripts_belong_to(
     monkeypatch.setitem(sys.modules, "auto_ontology.retrieval.text_to_sql.main", main)
     monkeypatch.setitem(sys.modules, "auto_ontology.retrieval.text_to_sql.state", state)
 
-    assert run.agent_answer("rate cap?", "beam_100K_2") == ("4,800", [])
+    assert run.agent_answer("rate cap?", "beam_100K_2") == ("4,800", [], {})
     assert asked[0]["user_id"] == conversation_ingest.EVAL_USER
     assert asked[0]["path_state"] == {"target_db": "beam_100K_2"}

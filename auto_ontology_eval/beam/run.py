@@ -45,6 +45,7 @@ import logging
 import re
 import statistics
 import time
+import traceback
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -276,7 +277,9 @@ def answers_path(scale: str, tag: str, results_dir: Path = RESULTS_DIR) -> Path:
     return results_dir / scale / f"{tag}_answers.jsonl"
 
 
-def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
+def agent_answer(
+    question: str, scope: str
+) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     """Answer *question* about the *scope* transcript through the ReAct agent.
 
     Conversation search is on and nothing else: the agent chooses what to
@@ -290,7 +293,7 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
     no query to write. ``information`` is off too, because the catalog of a
     database with no tables describes nothing.
 
-    Returns ``(response, trajectory)``. The trajectory is the agent's whole
+    Returns ``(response, trajectory, citations)``. The trajectory is the agent's whole
     path -- every tool call with its arguments and every observation that came
     back -- which is the only record of what it chose to do, since nothing
     here decided the retrieval in advance. It is also why no context string is
@@ -326,9 +329,14 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
         )
     )
     path_state = answer.get("path_state") or {}
-    return (answer.get("response") or "").strip(), path_state.get(
-        "react_trajectory"
-    ) or []
+    cited = dict(path_state.get("react_citations") or {})
+    if refused := path_state.get("react_unread_refused"):
+        cited["refused"] = refused
+    return (
+        (answer.get("response") or "").strip(),
+        path_state.get("react_trajectory") or [],
+        cited,
+    )
 
 
 #: The transcript a retrieved turn came from, as the agent's search tool
@@ -380,6 +388,10 @@ def _run_concurrently(
     Returns ``(results, seconds)``.
     """
     out.parent.mkdir(parents=True, exist_ok=True)
+    # The traceback scrolls off a terminal long before anyone looks at a run
+    # that failed overnight; this keeps which question failed and why.
+    failed_path = out.with_name(f"{out.stem}_failed.jsonl")
+    failed_path.unlink(missing_ok=True)
     results: list[dict[str, Any]] = []
     failures = 0
     write_lock = Lock()
@@ -392,13 +404,28 @@ def _run_concurrently(
                 row = futures[future]
                 try:
                     payload = future.result()
-                except Exception:
+                except Exception as exc:
                     failures += 1
                     logger.exception(
                         "conversation %s / %s failed",
                         row.get("conversation_id"),
                         row.get("ability"),
                     )
+                    with failed_path.open("a", encoding="utf-8") as failed:
+                        failed.write(
+                            json.dumps(
+                                {
+                                    "conversation_id": row.get("conversation_id"),
+                                    "ability": row.get("ability"),
+                                    "question_index": row.get("question_index"),
+                                    "question": row.get("question"),
+                                    "step": verb,
+                                    "error": f"{type(exc).__name__}: {exc}",
+                                    "traceback": traceback.format_exc(),
+                                }
+                            )
+                            + "\n"
+                        )
                     continue
                 results.append(payload)
                 with write_lock:
@@ -476,7 +503,7 @@ def answer_questions(
         # entered outside. Verified to capture the agent's whole loop,
         # several frames down in the library.
         with get_usage_metadata_callback() as usage:
-            response, trajectory = agent_answer(row["question"], scope)
+            response, trajectory, cited = agent_answer(row["question"], scope)
             require_own_conversation(trajectory, row["conversation_id"])
         return {
             "conversation_id": row["conversation_id"],
@@ -498,6 +525,11 @@ def answer_questions(
             # searches, so unlike a fixed retrieval there is nothing settled
             # before the question is seen that could be written down instead.
             **({"trajectory": trajectory} if trajectory else {}),
+            # What the answer said it rests on, against what the agent was
+            # actually shown. Empty unless the run asked for it. ``refused``
+            # is what an earlier submission cited without having read, when
+            # the run sent it back to read before answering.
+            **({"citations": cited} if cited else {}),
         }
 
     out = answers_path(scale, tag, results_dir)
@@ -630,6 +662,7 @@ def judge_answers(
     workers: int = 4,
     limit: int | None = None,
     results_dir: Path = RESULTS_DIR,
+    verdicts_name: str | None = None,
 ) -> dict[str, Any]:
     """Score an answers file. Returns the summary.
 
@@ -637,7 +670,12 @@ def judge_answers(
     summary read as a score is worse than no summary: the headline number gives
     each of the ten abilities a tenth of the weight regardless of how many of
     its questions actually ran.
+
+    The verdicts and summary are named *verdicts_name*, *tag* by default; a
+    repeat judging of the same answers is written under its own name so the
+    first is kept.
     """
+    name = verdicts_name or tag
     rows = load_answers(scale, tag, results_dir)
     if limit is not None:
         rows = rows[:limit]
@@ -675,7 +713,7 @@ def judge_answers(
 
     out_dir = results_dir / scale
     results, seconds = _run_concurrently(
-        rows, work, out=out_dir / f"{tag}.jsonl", workers=workers, verb="judged"
+        rows, work, out=out_dir / f"{name}.jsonl", workers=workers, verb="judged"
     )
 
     scored = [(r["conversation_id"], r["ability"], r["score"]) for r in results]
@@ -720,10 +758,50 @@ def judge_answers(
         **_ordering_metric(results, scored),
         "seconds": round(seconds, 1),
     }
-    (out_dir / f"{tag}_summary.json").write_text(json.dumps(summary, indent=2))
+    (out_dir / f"{name}_summary.json").write_text(json.dumps(summary, indent=2))
 
     _report(summary)
     return summary
+
+
+def judge_pass_name(tag: str, judging: int) -> str:
+    """The verdicts name of the *judging*-th judging of *tag*'s answers, from 1."""
+    return tag if judging == 1 else f"{tag}_judge{judging}"
+
+
+def rejudge_answers(
+    *,
+    scale: str,
+    tag: str,
+    judgings: int,
+    judge_model: str | None = None,
+    workers: int = 4,
+    results_dir: Path = RESULTS_DIR,
+) -> list[dict[str, Any]]:
+    """Judge *tag*'s answers until there are *judgings* judgings of them.
+
+    The judge is a model and grades the same answer differently from one call
+    to the next, by about as much as two runs of the agent differ. Repeat
+    judgings of one set of answers measure that part alone, and their average
+    is what a comparison between runs should be made on. Judgings already on
+    disk are kept, so asking for three after two runs only the third.
+    """
+    summaries = []
+    for judging in range(2, judgings + 1):
+        name = judge_pass_name(tag, judging)
+        if (results_dir / scale / f"{name}_summary.json").exists():
+            continue
+        summaries.append(
+            judge_answers(
+                scale=scale,
+                tag=tag,
+                judge_model=judge_model,
+                workers=workers,
+                results_dir=results_dir,
+                verdicts_name=name,
+            )
+        )
+    return summaries
 
 
 def _graph_provenance(conversation_ids: Sequence[str], scale: str) -> dict[str, Any]:
@@ -864,6 +942,7 @@ def run_rounds(
     workers: int = 4,
     limit: int | None = None,
     results_dir: Path = RESULTS_DIR,
+    abilities: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Answer and judge *rounds* times, then average, writing a pooled summary.
 
@@ -892,6 +971,7 @@ def run_rounds(
             tag=round_tag,
             limit=limit,
             results_dir=results_dir,
+            abilities=abilities,
         )
         per_round.append(
             judge_answers(
@@ -905,6 +985,8 @@ def run_rounds(
         per_round[-1]["answered"] = answered
 
     expected = load_questions(scale, ids)
+    if abilities is not None:
+        expected = [q for q in expected if q["ability"] in set(abilities)]
     if limit is not None:
         expected = expected[:limit]
     _require_one_question_set(per_round, [question_key(q) for q in expected])

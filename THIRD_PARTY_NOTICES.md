@@ -106,6 +106,26 @@ theirs, and the test suite pins their sha256.
 BEAM's RAG answer prompt is deliberately not vendored: this repository does not
 re-run their retrieval baseline, because they published it themselves.
 
+### 4. Other systems' BEAM judge prompts
+
+| | |
+|---|---|
+| **Location in this repo** | `auto_ontology_eval/beam/judges/_mastra_prompt.py`, `_cognee_prompt.py`, `_mem0_prompt.py` |
+| **Upstream projects** | Mastra — https://github.com/mastra-ai/observational-memory-beam (2e7b37e); Cognee — https://github.com/topoteretes/cognee; mem0 — https://github.com/mem0ai/memory-benchmarks |
+| **Copyright holders** | Copyright (c) 2026 Mastra, Inc.; Copyright 2024 Topoteretes UG; Copyright 2025 Mem0.ai |
+| **Licenses** | MIT (Mastra); Apache-2.0 (Cognee, mem0) |
+
+The judge prompts these systems published their BEAM scores with, copied
+byte-for-byte so our answers can be judged the way theirs were. Each file holds
+only upstream string literals and carries its upstream copyright and license
+header; the code that fills and scores them is NVIDIA's, in
+`auto_ontology_eval/beam/judges/nugget.py`. The test suite pins their sha256.
+
+OmniMemEval's judge and Hindsight's prompt are deliberately not vendored. The
+first is scoring code, imported at runtime from a local OmniMemEval checkout;
+the second comes from a repository that carries no license, so it is read at
+runtime from a local copy of that file and never redistributed.
+
 ### Note on the BEAM dataset
 
 The BEAM **dataset** is not included in this repository.
@@ -179,6 +199,7 @@ copyrights:
 - SQL Server Samples (`datasets/wideworldimporters/`) — Copyright (c) Microsoft Corporation
 - BEAVER (`tests/gym/beaver_reference.py`) — Copyright (c) 2024 MIT Data Systems Group
 - BEAM (`auto_ontology_eval/beam/prompts.py`) — Copyright (c) 2025 Mohammad Tavakoli
+- Mastra (`auto_ontology_eval/beam/judges/_mastra_prompt.py`) — Copyright (c) 2026 Mastra, Inc.
 
 ---
 
@@ -217,6 +238,12 @@ Full text: https://www.apache.org/licenses/LICENSE-2.0
 
 Applies to: snowflake-connector-python, databricks-sql-connector, pyheavydb,
 hvac, importlib-metadata.
+
+Also applies to the included third-party content above, under their respective
+copyrights:
+
+- Cognee (`auto_ontology_eval/beam/judges/_cognee_prompt.py`) — Copyright 2024 Topoteretes UG
+- mem0 (`auto_ontology_eval/beam/judges/_mem0_prompt.py`) — Copyright 2025 Mem0.ai
 
 ---
 

@@ -455,7 +455,13 @@ def stage_benchmark(
 #: way to ask argparse what a group holds is to parse something. A test keeps
 #: it honest, so a flag added below and forgotten here is a failure rather
 #: than a flag that goes quietly unchecked on a SQL run.
-_CONVERSATION_ARGUMENTS = ("scale", "conversations", "verify", "subject_agent")
+_CONVERSATION_ARGUMENTS = (
+    "scale",
+    "conversations",
+    "beam_abilities",
+    "verify",
+    "subject_agent",
+)
 
 
 def benchmark_names() -> str:
@@ -494,6 +500,15 @@ def _add_conversation_arguments(parser: argparse.ArgumentParser) -> None:
         help="Comma-separated conversation ids to restrict the run to, e.g. '2'. "
         "Defaults to the whole tier. Use it to match a published subset; it is "
         "not a sampling knob, since per-conversation scores span 0.374 here.",
+    )
+    group.add_argument(
+        "--beam-abilities",
+        nargs="+",
+        default=None,
+        help="Restrict the run to these abilities, e.g. 'summarization "
+        "event_ordering'. For checking a change against the abilities it "
+        "targets; the overall it reports is over those abilities only and is "
+        "not comparable to a full-tier score.",
     )
     # Build settings, not reading settings, and the only ones here: the rest of
     # what shapes a graph has never needed to vary from this command. They are
@@ -657,6 +672,7 @@ def stage_conversation_benchmark(
     limit: int | None,
     conversations: Sequence[str] | None = None,
     results_dir: Path | None = None,
+    abilities: Sequence[str] | None = None,
 ) -> None:
     """Answer the benchmark's probing questions, then score them.
 
@@ -691,6 +707,7 @@ def stage_conversation_benchmark(
         workers=concurrency,
         limit=limit,
         results_dir=results_dir,
+        abilities=abilities,
     )
 
 
@@ -909,6 +926,7 @@ def main(argv: list[str] | None = None) -> None:
                 results_dir=Path(args.run_dir) if args.run_dir else None,
                 limit=args.limit,
                 conversations=conversations,
+                abilities=args.beam_abilities,
             )
         return
 

@@ -119,6 +119,24 @@ def test_the_agent_must_only_see_its_own_conversation() -> None:
         require_own_conversation([own, leaked], "2")
 
 
+def test_repeat_judgings_are_written_beside_the_first_and_never_redone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology_eval.beam import run
+
+    (tmp_path / "100K").mkdir()
+    (tmp_path / "100K" / "agent_r1_judge2_summary.json").write_text("{}")
+    written: list[str] = []
+    monkeypatch.setattr(
+        run, "judge_answers", lambda **kwargs: written.append(kwargs["verdicts_name"])
+    )
+
+    run.rejudge_answers(scale="100K", tag="agent_r1", judgings=3, results_dir=tmp_path)
+
+    assert written == ["agent_r1_judge3"]
+    assert run.judge_pass_name("agent_r1", 1) == "agent_r1"
+
+
 def test_a_turn_quoted_in_the_agent_answer_is_not_a_retrieval() -> None:
     """Only tool observations are what the search returned."""
     from auto_ontology_eval.beam.run import require_own_conversation
