@@ -220,12 +220,10 @@ hands that one client to all ten ability evaluators:
 
 ```python
 # src/llm.py
-gpt_llm_obj = BuildLLm(
-    model_url=None,
-    model_name="gpt-4.1-mini",
-    api_key=cfg["gpt"]["api_key"],
-    temperature=0,
-)
+gpt_llm_obj = BuildLLm(model_url=None,
+                       model_name="gpt-4.1-mini",
+                       api_key=cfg["gpt"]["api_key"],
+                       temperature=0)
 ```
 
 ### The 100K table
