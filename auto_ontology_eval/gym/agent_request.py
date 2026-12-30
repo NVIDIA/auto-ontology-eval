@@ -41,11 +41,6 @@ def build_request(
         # set(gold) == set(pred) comparison outright, so omitting this scores
         # Auto Ontology with a handicap the legacy harness no longer carries.
         "shorten_answer": True,
-        # Enables the validate_sql_values node, which checks filter literals
-        # against the database before the SQL is accepted. Costly -- it is the
-        # single largest contributor to wall clock -- but the legacy harness
-        # runs with it, so omitting it makes the two arms incomparable.
-        "validate_sql_values": True,
     }
     # Only set when this question has an entry: an empty list would tell the
     # agent "no exemplars exist", which is a different instruction from
