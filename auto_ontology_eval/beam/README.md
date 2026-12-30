@@ -8,6 +8,11 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Run it
 
+The answers come from Auto Ontology's `exp/beam-experiments` branch, which
+`pyproject.toml` pins; run `uv sync` rather than pointing `PYTHONPATH` at
+another checkout. `--judge mastra` turns on the contradiction ask option and
+`--judge omnimem` answers with gpt-4.1-mini, which turns on answer detail.
+
 Both commands need the env loaded first, and they must never run at the same
 time: the eval reads the graph the build is wiping.
 
