@@ -321,8 +321,9 @@ def agent_answer(
             calculation=False,
             information=False,
             conversation=True,
-            # The agent takes the database it works on from here, and it is
-            # what scopes the conversation search.
+            # The memory the conversation search is scoped to. The library
+            # takes it from ``target_db``; an older one read only path_state.
+            target_db=scope,
             path_state={"target_db": scope},
             connectors=[],
             prediction=False,

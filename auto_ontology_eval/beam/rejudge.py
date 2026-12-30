@@ -28,9 +28,9 @@ from .judges import (
     judge_with_omnimem,
     missing_answer_settings,
 )
+from .run import rejudge_answers
 
 logger = logging.getLogger(__name__)
-from .run import rejudge_answers
 
 
 def main(argv: list[str] | None = None) -> int:
