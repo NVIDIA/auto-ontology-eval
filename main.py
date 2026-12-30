@@ -61,7 +61,7 @@ import subprocess
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger("pipeline")
 
@@ -459,6 +459,8 @@ _CONVERSATION_ARGUMENTS = (
     "scale",
     "conversations",
     "beam_abilities",
+    "judge",
+    "judge_source",
     "verify",
     "subject_agent",
 )
@@ -509,6 +511,24 @@ def _add_conversation_arguments(parser: argparse.ArgumentParser) -> None:
         "event_ordering'. For checking a change against the abilities it "
         "targets; the overall it reports is over those abilities only and is "
         "not comparable to a full-tier score.",
+    )
+    from auto_ontology_eval.beam.judges import JUDGES
+
+    group.add_argument(
+        "--judge",
+        choices=("beam", *JUDGES),
+        default="beam",
+        help="Whose BEAM judge scores the run. Another system's judge also sets "
+        "what the agent answers with for that judge (see ANSWER_SETTINGS in "
+        "auto_ontology_eval/beam/judges), answers once, and writes its verdicts "
+        "under <run dir>/judge-<name>/ instead of BEAM's.",
+    )
+    group.add_argument(
+        "--judge-source",
+        type=Path,
+        default=None,
+        help="With --judge omnimem or hindsight: the local checkout or file "
+        "their judge is read from.",
     )
     # Build settings, not reading settings, and the only ones here: the rest of
     # what shapes a graph has never needed to vary from this command. They are
@@ -673,6 +693,8 @@ def stage_conversation_benchmark(
     conversations: Sequence[str] | None = None,
     results_dir: Path | None = None,
     abilities: Sequence[str] | None = None,
+    judge: str = "beam",
+    judge_source: Path | None = None,
 ) -> None:
     """Answer the benchmark's probing questions, then score them.
 
@@ -692,10 +714,25 @@ def stage_conversation_benchmark(
     scores range over 0.374 on this tier, so a 20-question result says more
     about which transcript was picked than about the system.
     """
-    from auto_ontology_eval.beam.run import RESULTS_DIR, run_rounds
+    from auto_ontology_eval.beam.judges import record_answer_settings
+    from auto_ontology_eval.beam.run import RESULTS_DIR, answer_questions, run_rounds
 
     if results_dir is None:
         results_dir = RESULTS_DIR
+    record_answer_settings(results_dir / scale, judge)
+    if judge != "beam":
+        _answer_for_judge(
+            judge,
+            scale=scale,
+            concurrency=concurrency,
+            limit=limit,
+            conversations=conversations,
+            results_dir=results_dir,
+            abilities=abilities,
+            source=judge_source,
+            answer_questions=answer_questions,
+        )
+        return
 
     _banner(3, f"{setup.name}, {setup.rounds} round(s) ({scale})")
     run_rounds(
@@ -709,6 +746,61 @@ def stage_conversation_benchmark(
         results_dir=results_dir,
         abilities=abilities,
     )
+
+
+def _answer_for_judge(
+    judge: str,
+    *,
+    scale: str,
+    concurrency: int,
+    limit: int | None,
+    conversations: Sequence[str] | None,
+    results_dir: Path,
+    abilities: Sequence[str] | None,
+    source: Path | None,
+    answer_questions: Any,
+) -> None:
+    """Answer once and judge with another system's judge only.
+
+    One round, since these judges' published numbers are one answer pass
+    each. BEAM's judge is not run: its score of answers made for another
+    judge is not one any table holds.
+    """
+    from auto_ontology_eval.beam.judges import judge_with_nuggets, judge_with_omnimem
+
+    _banner(3, f"BEAM {scale}, answered for and judged by {judge}")
+    answer_questions(
+        scale=scale,
+        ids=conversations,
+        workers=concurrency,
+        tag="agent_r1",
+        limit=limit,
+        results_dir=results_dir,
+        abilities=abilities,
+    )
+    out_dir = results_dir / f"judge-{judge}"
+    if judge == "omnimem":
+        if source is None:
+            raise SystemExit(
+                "--judge omnimem needs --judge-source, an OmniMemEval checkout"
+            )
+        summary = judge_with_omnimem(
+            answers_dir=results_dir,
+            out_dir=out_dir,
+            scale=scale,
+            source=source,
+            workers=concurrency,
+        )
+    else:
+        summary = judge_with_nuggets(
+            judge,
+            answers_dir=results_dir,
+            out_dir=out_dir,
+            scale=scale,
+            workers=concurrency,
+            source=source,
+        )
+    logger.info("%s judge overall: %.4f", judge, summary["overall"])
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -886,6 +978,11 @@ def main(argv: list[str] | None = None) -> None:
     from auto_ontology_eval.env import load_env
 
     load_env()
+    if is_conversation_benchmark(database_name):
+        # Before anything loads the agent, which reads its models when it does.
+        from auto_ontology_eval.beam.judges import apply_answer_settings
+
+        apply_answer_settings(args.judge)
 
     if not args.skip_migrate:
         from auto_ontology_eval.catalog_migrations import ensure_current
@@ -927,6 +1024,8 @@ def main(argv: list[str] | None = None) -> None:
                 limit=args.limit,
                 conversations=conversations,
                 abilities=args.beam_abilities,
+                judge=args.judge,
+                judge_source=args.judge_source,
             )
         return
 

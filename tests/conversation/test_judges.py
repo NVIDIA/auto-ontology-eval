@@ -216,3 +216,33 @@ def test_another_judge_needs_its_own_output_directory(tmp_path: Path) -> None:
         rejudge.main([str(tmp_path), "--judge", "mastra"])
     with pytest.raises(SystemExit):
         rejudge.main([str(tmp_path), "--judge", "omnimem", "--out", str(tmp_path)])
+
+
+def test_a_judge_sets_what_the_agent_answers_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology_eval.beam import judges
+
+    monkeypatch.setenv("CONVERSATION_CONTRADICTION_ASK_ENABLED", "false")
+    judges.apply_answer_settings("mastra")
+    assert judges.os.environ["CONVERSATION_CONTRADICTION_ASK_ENABLED"] == "true"
+    assert judges.apply_answer_settings("beam") == {}
+
+
+def test_a_rejudging_finds_answers_made_without_its_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology_eval.beam import judges
+
+    assert judges.missing_answer_settings(tmp_path, "mastra") is None
+
+    monkeypatch.delenv("CONVERSATION_CONTRADICTION_ASK_ENABLED", raising=False)
+    judges.record_answer_settings(tmp_path, "beam")
+    assert judges.missing_answer_settings(tmp_path, "mastra") == {
+        "CONVERSATION_CONTRADICTION_ASK_ENABLED": "true"
+    }
+    assert judges.missing_answer_settings(tmp_path, "mem0") == {}
+
+    monkeypatch.setenv("CONVERSATION_CONTRADICTION_ASK_ENABLED", "true")
+    judges.record_answer_settings(tmp_path, "mastra")
+    assert judges.missing_answer_settings(tmp_path, "mastra") == {}

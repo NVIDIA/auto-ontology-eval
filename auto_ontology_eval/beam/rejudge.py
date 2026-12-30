@@ -22,7 +22,14 @@ import argparse
 import logging
 from pathlib import Path
 
-from .judges import JUDGES, judge_with_nuggets, judge_with_omnimem
+from .judges import (
+    JUDGES,
+    judge_with_nuggets,
+    judge_with_omnimem,
+    missing_answer_settings,
+)
+
+logger = logging.getLogger(__name__)
 from .run import rejudge_answers
 
 
@@ -65,6 +72,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.judge is not None:
         if args.out is None or len(args.run_dir) != 1:
             parser.error("--judge takes one run directory and --out")
+        missing = missing_answer_settings(args.run_dir[0] / args.scale, args.judge)
+        if missing:
+            logger.warning(
+                "These answers were not made with what the %s judge's published "
+                "numbers were answered with (%s), so its score is not comparable "
+                "to them. Answer again with main.py --judge %s.",
+                args.judge,
+                ", ".join(f"{k}={v}" for k, v in missing.items()),
+                args.judge,
+            )
         if args.judge == "omnimem":
             if args.source is None:
                 parser.error("--judge omnimem needs --source, an OmniMemEval checkout")
