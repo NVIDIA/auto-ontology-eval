@@ -1,0 +1,6 @@
+{
+  "billed": "For each billed account, give its ID and the total invoice amount in cents, including invoices without lines.",
+  "followup": "Keep those billed totals and add a third column: the number of invoice lines for each account. Show zero when there are none.",
+  "delivery": "Now group the same two measures by delivery account instead. Return the delivery ID, invoice cents and line count.",
+  "detail": "Separately, for each billed account with at least one line, list its ID and the invoice amount in cents once per line. Keep repeated rows."
+}
