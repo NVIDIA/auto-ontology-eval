@@ -81,7 +81,8 @@ def test_graphless_catalog_rejects_any_stale_layer(name, monkeypatch):
             arms.require_empty_graph(conn)
 
 
-def test_agent_explicit_scope_and_owner(monkeypatch):
+@pytest.fixture
+def scoped_agent(monkeypatch):
     agent = Mock(return_value={"response": " yes "})
     package = "auto_ontology.retrieval.text_to_sql"
     monkeypatch.setitem(
@@ -92,6 +93,33 @@ def test_agent_explicit_scope_and_owner(monkeypatch):
     monkeypatch.setitem(
         sys.modules, package + ".state", SimpleNamespace(AgentRequest=dict)
     )
+    return agent
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"response": "Sorry", "path_state": {"react_end_reason": "model_error"}},
+        {"response": "Sorry", "path_state": {"error": "node exception"}},
+        {"response": "Agent failed: pipeline exception"},
+    ],
+)
+def test_agent_execution_failure_is_not_a_gradeable_answer(scoped_agent, answer):
+    scoped_agent.return_value = answer
+    with pytest.raises(RuntimeError, match="agent execution failed"):
+        run.agent_answer("Q", "beam_100K_3")
+
+
+def test_no_submission_remains_gradeable(scoped_agent):
+    scoped_agent.return_value = {
+        "response": "No evidence",
+        "path_state": {"react_end_reason": "no_submission"},
+    }
+    assert run.agent_answer("Q", "beam_100K_3") == ("No evidence", [])
+
+
+def test_agent_explicit_scope_and_owner(scoped_agent):
+    agent = scoped_agent
     assert run.agent_answer("Q", "beam_100K_3") == ("yes", [])
     request = agent.call_args.args[0]
     assert request["target_db"] == "beam_100K_3"

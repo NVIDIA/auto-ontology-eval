@@ -336,6 +336,18 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
         )
     )
     path_state = answer.get("path_state") or {}
+    # AO can return a normal-looking answer after a failed model call,
+    # wrapped node failure, or interrupted pipeline. Keep genuine agent
+    # outcomes (including no_submission) but fail the run on these errors.
+    if (
+        path_state.get("react_end_reason") == "model_error"
+        or path_state.get("error")
+        or (
+            "final_response" not in path_state
+            and str(answer.get("response")).startswith("Agent failed: ")
+        )
+    ):
+        raise RuntimeError("BEAM agent execution failed")
     return (answer.get("response") or "").strip(), path_state.get(
         "react_trajectory"
     ) or []
