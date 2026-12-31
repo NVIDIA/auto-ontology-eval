@@ -6,9 +6,8 @@
 # start_services.sh, so that file stays byte-for-byte pristine upstream.
 #
 # Use this instead of calling BIRD-Interact-ADK/scripts/start_services.sh
-# directly. Resolves the ADK checkout the same way
-# scripts/bird_interact/eval_bird_interact.py does: $BIRD_INTERACT_ADK_DIR if
-# set, else third_party/BIRD-Interact/BIRD-Interact-ADK.
+# directly. Resolves the ADK checkout from $BIRD_INTERACT_ADK_DIR if set, else
+# third_party/BIRD-Interact/BIRD-Interact-ADK.
 set -euo pipefail
 
 ONTOLOGY_DIR="$(cd "$(dirname "$0")/../.." && pwd)"

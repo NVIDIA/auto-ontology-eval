@@ -144,19 +144,20 @@ def stage_ingest(benchmark_name: str, *, reset: bool = True) -> None:
         run_ingest(connection_string, benchmark_name, reset=reset)
 
 
-#: Benchmarks that charge for every source query: their compile stores the
-#: sample-value flags off rather than sample or probe source values.
-NO_SAMPLE_VALUE_BENCHMARKS = frozenset({"bird_interact", "bird_interact_full"})
-
-
-def stage_semantic(benchmark_name: str, *, probe_sample_values: bool = True) -> None:
+def stage_semantic(
+    benchmark_name: str, *, probe_sample_values: bool | None = None
+) -> None:
     """Compile semantic layers and apply this benchmark's saved descriptions.
+
+    *probe_sample_values* left ``None`` is decided per benchmark by
+    :func:`auto_ontology_eval.ingestion.semantic.samples_source_values`.
 
     Compilation is keyed by the *connector's* database name, which is what the
     ingest stage wrote onto the graph. That differs from the dataset folder name
     whenever a benchmark bundles differently-named databases (e.g. dataset
     ``beaverbench`` over database ``dw``), so ``--database-name`` is only used as
-    a fallback when no connection strings are configured.
+    a fallback when no connection strings are configured. BIRD-Interact has no
+    such fallback: its name names no database.
     """
     _banner(2, "Semantic compile (ingestion.semantic)")
     from auto_ontology_eval.ingestion.semantic import run_semantic
@@ -177,6 +178,13 @@ def stage_semantic(benchmark_name: str, *, probe_sample_values: bool = True) -> 
                 database_name, benchmark_name, probe_sample_values=probe_sample_values
             )
     else:
+        from auto_ontology_eval.ingestion.semantic import NO_SAMPLE_VALUE_BENCHMARKS
+
+        if benchmark_name in NO_SAMPLE_VALUE_BENCHMARKS:
+            raise EnvironmentError(
+                f"CONNECTION_STRINGS is not set. {benchmark_name} is compiled one "
+                "database at a time, from its connection strings."
+            )
         run_semantic(benchmark_name, probe_sample_values=probe_sample_values)
 
 
@@ -908,10 +916,7 @@ def main(argv: list[str] | None = None) -> None:
         stage_ingest(database_name, reset=not args.no_reset)
 
     if not args.skip_semantic:
-        stage_semantic(
-            database_name,
-            probe_sample_values=database_name not in NO_SAMPLE_VALUE_BENCHMARKS,
-        )
+        stage_semantic(database_name)
 
     if not args.skip_eval:
         stage_benchmark(

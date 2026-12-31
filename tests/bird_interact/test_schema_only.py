@@ -56,7 +56,7 @@ def _policy_reply(monkeypatch, responses, asks_left=1):
             policy = schema_only.SchemaOnly("CREATE TABLE t (n int)", "Count rows")
             return await policy.decide(
                 model,
-                AdapterSession(task_id="t", mode="c-interact", session_id="s"),
+                AdapterSession(task_id="t", mode="a-interact", session_id="s"),
                 asks_left,
                 None,
             )
