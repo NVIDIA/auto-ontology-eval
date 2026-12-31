@@ -321,9 +321,10 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
             calculation=False,
             information=False,
             conversation=True,
-            # The agent takes the database it works on from here, and it is
-            # what scopes the conversation search.
-            path_state={"target_db": scope},
+            # What scopes the conversation search. It has to be the request's
+            # own field: a database named only in ``path_state`` counts as not
+            # chosen, and every memory is searched.
+            target_db=scope,
             connectors=[],
             prediction=False,
         )
