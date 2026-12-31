@@ -78,33 +78,11 @@ implementation is checked against. The file carries the upstream copyright and
 license identifier in its header, followed by the NVIDIA copyright block covering
 NVIDIA's modifications.
 
-### 3. BEAM benchmark judging prompts
+### Note on BEAM
 
-| | |
-|---|---|
-| **Location in this repo** | `auto_ontology_eval/beam/prompts.py` |
-| **Upstream project** | BEAM — https://github.com/mohammadtavakoli78/BEAM |
-| **Copyright holder** | Copyright (c) 2025 Mohammad Tavakoli |
-| **License** | MIT |
-
-The benchmark's own judging prompts, copied byte-for-byte so scores stay
-comparable with the paper's published table: `JUDGE` from
-`src/prompts.py::unified_llm_judge_base_prompt`, and `EQUIVALENCE_SYSTEM` /
-`EQUIVALENCE_USER` from `src/evaluation/compute_metrics.py::llm_equivalence`.
-The equivalence user template is the evaluated f-string rather than its source
-text, since upstream's `\n` inside a plain f-string is a line break.
-
-The whole file is theirs — three string literals and no code — so it carries
-their copyright and MIT header rather than NVIDIA's. Our substitution helpers
-are in `auto_ontology_eval/beam/judge.py` instead, so that no file mixes the
-two licences.
-
-The vendored text is used exactly as published: the only substitutions are
-upstream's own placeholders, the literals in `prompts.py` remain byte-for-byte
-theirs, and the test suite pins their sha256.
-
-BEAM's RAG answer prompt is deliberately not vendored: this repository does not
-re-run their retrieval baseline, because they published it themselves.
+This repository no longer vendors any BEAM source: the benchmark's judging prompts
+and scoring run in NeMo Gym's BEAM resources server, which carries the upstream
+MIT attribution. The BEAM **dataset** is described below.
 
 ### Note on the BEAM dataset
 
@@ -178,7 +156,6 @@ copyrights:
 
 - SQL Server Samples (`datasets/wideworldimporters/`) — Copyright (c) Microsoft Corporation
 - BEAVER (`tests/gym/beaver_reference.py`) — Copyright (c) 2024 MIT Data Systems Group
-- BEAM (`auto_ontology_eval/beam/prompts.py`) — Copyright (c) 2025 Mohammad Tavakoli
 
 ---
 

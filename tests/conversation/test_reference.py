@@ -21,7 +21,7 @@ from auto_ontology_eval.beam.reference import (
     best,
     column,
 )
-from auto_ontology_eval.beam.scoring import ABILITIES
+from auto_ontology_eval.beam.gym_score import ABILITIES
 
 
 @pytest.mark.parametrize("reader", READERS)

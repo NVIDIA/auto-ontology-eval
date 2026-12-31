@@ -109,8 +109,8 @@ GYM_FLAGS+=(
 #
 # The packages whose mismatch breaks a run are checked here rather than left to
 # memory. A server venv on a different nemo-gym runs old Gym code under the new
-# head; a different ray cannot join the head's cluster; openai 2.45+ rejects the
-# inference-api gateway's responses. Only the venvs Gym uses for this run are
+# head; a different ray cannot join the head's cluster; a different openai is one
+# the head was not tested with. Only the venvs Gym uses for this run are
 # checked, at the <type>/<name>/.venv paths it keeps them under --search-dir.
 #
 # A package listed here that a venv has and .venv does not counts as a
@@ -120,13 +120,18 @@ GYM_FLAGS+=(
 CHECKED_DISTS=(nemo-gym ray openai)
 dist_versions() {  # <venv>: a "name version" line per CHECKED_DISTS entry it has
   "$1/bin/python" - "${CHECKED_DISTS[@]}" <<'PY'
+import json
 import sys
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution
 for name in sys.argv[1:]:
     try:
-        print(name, version(name))
+        dist = distribution(name)
     except PackageNotFoundError:
-        pass
+        continue
+    # Two Git commits can share a version number, so compare the commit too.
+    source = json.loads(dist.read_text("direct_url.json") or "{}")
+    commit = source.get("vcs_info", {}).get("commit_id")
+    print(name, f"{dist.version}@{commit}" if commit else dist.version)
 PY
 }
 if [[ ! -x .venv/bin/python ]] || ! parent="$(dist_versions .venv)"; then
@@ -135,9 +140,9 @@ if [[ ! -x .venv/bin/python ]] || ! parent="$(dist_versions .venv)"; then
 fi
 # The comparison below is only as good as .venv itself: after a pull without
 # `uv sync`, .venv and the server venvs agree on the *old* versions.
-pinned="$(sed -n 's/^ *"nemo-gym==\([^"]*\)".*/\1/p' pyproject.toml)"
-if [[ -n "$pinned" ]] && ! grep -qx "nemo-gym $pinned" <<<"$parent"; then
-  echo "run_gym_arm.sh: .venv does not have pyproject.toml's nemo-gym==$pinned;" \
+pinned="$(sed -n 's/^ *"nemo-gym @ git+[^"]*@\([0-9a-f]*\)".*/\1/p' pyproject.toml)"
+if [[ -n "$pinned" ]] && ! grep -q "^nemo-gym .*@$pinned\$" <<<"$parent"; then
+  echo "run_gym_arm.sh: .venv does not have pyproject.toml's nemo-gym@$pinned;" \
        "run \`uv sync\` first" >&2
   exit 1
 fi
@@ -157,6 +162,9 @@ for venv in "${run_venvs[@]}"; do
   while read -r name version; do
     [[ -n "$name" ]] || continue
     want="$(awk -v n="$name" '$1 == n { print $2 }' <<<"$parent")"
+    # Gym's shared servers install a local snapshot, which records no commit,
+    # and import nemo_gym from .venv itself; compare the version alone there.
+    [[ "$version" == *@* ]] || want="${want%@*}"
     if [[ "$version" != "$want" ]]; then
       stale_venvs+=("$venv has $name $version, .venv has ${want:-none}")
     fi

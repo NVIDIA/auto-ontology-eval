@@ -15,7 +15,7 @@ import pytest
 
 import main
 from auto_ontology_eval.beam.config import BEAM
-from auto_ontology_eval.beam.judge import DEFAULT_JUDGE_MODEL
+from auto_ontology_eval.beam.gym_score import DEFAULT_JUDGE_MODEL
 
 
 def test_beam_is_the_papers_instrument() -> None:
