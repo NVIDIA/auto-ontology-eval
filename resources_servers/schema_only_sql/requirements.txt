@@ -12,4 +12,4 @@ mysql-connector-python>=26.7.0
 # Listed explicitly: Gym decides whether to install nemo-gym by looking for a
 # pyproject.toml two levels up, finds this repo's, and wrongly concludes it is
 # an editable Gym checkout.
-nemo-gym==0.7.0
+nemo-gym @ git+https://github.com/NVIDIA-NeMo/Gym.git@09b17e89550d8ad841ad9182b6a3dfb6b9820293

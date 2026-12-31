@@ -29,7 +29,9 @@ dependencies = [
     "huggingface-hub>=1.28.0",
     # Charts in scripts/bird_interact/analyze_bird_interact.py
     "matplotlib>=3.11.1",
-    "nemo-gym==0.7.0",
+    # NeMo Gym main at 09b17e89: the BEAM judge's `beam_upstream.yaml` preset
+    # (NVIDIA-NeMo/Gym#7626) is in no release yet.
+    "nemo-gym @ git+https://github.com/NVIDIA-NeMo/Gym.git@09b17e89550d8ad841ad9182b6a3dfb6b9820293",
 ]
 
 [dependency-groups]
@@ -52,10 +54,8 @@ allow-direct-references = true
 # Gym builds each server venv with `uv pip install` run from inside this tree,
 # so uv applies these overrides and constraints there too. That is how the
 # server venvs get the CVE floors below, so they are listed once, here. Never
-# add ray: a ray override replaces Gym's exact `ray[default]==<head version>`
-# pin, the server resolves the newest Ray, and it fails to join the head's
-# cluster ("Version mismatch"). nemo-gym's own ray[default]>=2.58.0 already
-# holds the CVE floor.
+# add ray or openai: an override replaces the exact version Gym pins into each
+# server venv to match the head.
 
 # Minimum versions for transitive dependencies with known CVEs. Constraints
 # (not overrides) so each package's own upper bounds still apply.

@@ -6,16 +6,17 @@
 
 Nothing in this package judges an answer. ``score_answers`` exports the answers
 (:mod:`.gym_export`), has ``gym eval reverify`` score them with the
-``beam_upstream.yaml`` preset of a NeMo Gym checkout, and reads the result back.
+``beam_upstream.yaml`` preset of the NeMo Gym this project pins, and reads the
+result back.
 The preset is BEAM's own evaluation -- the unified rubric judge, ``tau_norm`` for
 event ordering, ``gpt-4.1-mini`` at temperature 0 over chat completions -- and it
 was checked against upstream's ``compute_metrics.py`` run unchanged (see the
 NeMo Gym pull request that added it).
 
-Requirements, all from the environment so a run's command line stays what it was:
+Settings, all from the environment so a run's command line stays what it was:
 
 ``GYM_DIR``
-    A NeMo Gym checkout that has ``resources_servers/beam/configs/beam_upstream.yaml``.
+    Optional NeMo Gym checkout to score with instead of the installed package.
 ``JUDGE_API_KEY``
     Key for the judge endpoint; falls back to ``DEFAULT_MODELS_API_KEY``.
 ``GYM_REVERIFY_ARGS``
@@ -28,10 +29,13 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
+
+import nemo_gym
 
 from .gym_export import export
 
@@ -65,7 +69,7 @@ ABILITIES: tuple[str, ...] = (
     "temporal_reasoning",
 )
 
-#: The NeMo Gym config that judges as upstream does, relative to a checkout.
+#: The NeMo Gym config that judges as upstream does, relative to Gym's root.
 PRESET = "resources_servers/beam/configs/beam_upstream.yaml"
 
 
@@ -100,17 +104,22 @@ def overall(scored: Iterable[tuple[str, str, float]]) -> float:
 
 
 def _gym_dir() -> Path:
+    """``GYM_DIR`` if set, else the root of the installed NeMo Gym.
+
+    The installed package ships ``resources_servers`` beside ``nemo_gym``, so
+    the pinned version scores without a separate checkout.
+    """
     value = os.environ.get("GYM_DIR")
-    if not value:
-        raise SystemExit(
-            "GYM_DIR is not set. BEAM is scored by NeMo Gym's BEAM server: point "
-            f"GYM_DIR at a NeMo Gym checkout that has {PRESET}."
-        )
-    path = Path(value).expanduser()
+    path = (
+        Path(value).expanduser()
+        if value
+        else Path(nemo_gym.__file__).resolve().parent.parent
+    )
     if not (path / PRESET).is_file():
-        raise SystemExit(
-            f"{path / PRESET} does not exist; GYM_DIR must be a NeMo Gym checkout with it."
+        fix = (
+            "GYM_DIR must be a NeMo Gym checkout with it" if value else "run `uv sync`"
         )
+        raise SystemExit(f"{path / PRESET} does not exist; {fix}.")
     return path
 
 
@@ -126,8 +135,10 @@ def reverify_command(
 ) -> list[str]:
     """The ``gym eval reverify`` invocation. The key is on the command line only here."""
     binary = gym_dir / ".venv" / "bin" / "gym"
+    if not binary.is_file():
+        binary = Path(sys.executable).with_name("gym")
     return [
-        str(binary) if binary.is_file() else "gym",
+        str(binary),
         "eval",
         "reverify",
         "--config",
@@ -143,6 +154,11 @@ def reverify_command(
         "--overwrite",
         f"+judge_api_key={judge_api_key}",
         f"+judge_model_name={judge_model}",
+        # The preset leaves the policy model unset and Gym will not start without
+        # it. ``reverify`` only judges, so nothing is ever sent to it.
+        "++policy_base_url=http://unused.invalid/v1",
+        "++policy_api_key=unused",
+        "++policy_model_name=unused",
         *extra,
     ]
 

@@ -332,17 +332,18 @@ along with the rest of `results/`.
 ## Scoring with NeMo Gym's BEAM server
 
 `gym_score.py` exports the answers (`gym_export.py`), has `gym eval reverify`
-score them, and reads the result back. It needs a NeMo Gym checkout that has
-`resources_servers/beam/configs/beam_upstream.yaml`
-([NVIDIA-NeMo/Gym#7626](https://github.com/NVIDIA-NeMo/Gym/pull/7626)); this
-repository stays on `nemo-gym==0.7.0`, which is only the library the other Gym
-servers here use.
+score them, and reads the result back. It uses the NeMo Gym this project pins,
+whose installed package carries the BEAM server and its `beam_upstream.yaml`
+preset, so `uv sync` is all it needs.
 
 ```
-export GYM_DIR=<path to the NeMo Gym checkout>
 export JUDGE_API_KEY=...                       # falls back to DEFAULT_MODELS_API_KEY
-export GYM_REVERIFY_ARGS="+allow_openai_version_skew=true"   # only if Gym's venv needs it
+export GYM_DIR=<path to a NeMo Gym checkout>   # optional: score with that instead
+export GYM_REVERIFY_ARGS=...                   # optional: extra `gym eval reverify` arguments
 ```
+
+The first run builds a venv for each Gym server inside the installed package,
+which takes a few minutes.
 
 Step 2 above then scores through it. To score an existing answers file on its own:
 

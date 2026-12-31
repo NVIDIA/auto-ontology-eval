@@ -49,8 +49,8 @@ def _uv_names(key: str) -> set[str]:
         (
             "openai",
             "Gym pins the parent's openai into every server venv, and Auto "
-            "Ontology pins openai==2.44.0 to match nemo-gym; an override replaces "
-            "both, and openai 2.45+ rejects the inference-api gateway's responses",
+            "Ontology accepts the version nemo-gym pins; an override replaces "
+            "that pin and the server runs an openai Gym was not tested with",
         ),
     ],
 )

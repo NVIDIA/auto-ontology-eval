@@ -198,7 +198,7 @@ another reason to prefer it over driving the arms by hand.
 ## Environment
 
 One venv holds both `nemo_gym` and Auto-Ontology's dependencies, with no overrides
-needed between them: Auto-Ontology pins `openai==2.44.0` to match nemo-gym.
+needed between them: Auto-Ontology pins `openai>=2.44.0`, which takes in the `openai==2.45.0` nemo-gym pins.
 
 Auto-Ontology's runtime dependencies are not redeclared in `pyproject.toml` — they
 arrive through the `auto-ontology-server` Git dependency. Add a package there only

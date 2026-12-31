@@ -68,14 +68,17 @@ def test_the_command_uses_the_upstream_preset_and_the_chosen_judge(tmp_path) -> 
     )
     assert command[command.index("--config") + 1] == gym_score.PRESET
     assert "+judge_model_name=azure/openai/gpt-4.1-mini" in command
+    assert "++policy_base_url=http://unused.invalid/v1" in command
     assert command[-1] == "+x=1"
 
 
-def test_scoring_needs_a_gym_checkout(tmp_path, monkeypatch) -> None:
+def test_the_installed_gym_has_the_preset(monkeypatch) -> None:
+    """The pinned NeMo Gym must score BEAM with no checkout beside it."""
     monkeypatch.delenv("GYM_DIR", raising=False)
-    with pytest.raises(SystemExit, match="GYM_DIR"):
-        gym_score.score_answers("100K", "agent", tmp_path)
+    assert (gym_score._gym_dir() / gym_score.PRESET).is_file()
 
+
+def test_a_gym_dir_without_the_preset_is_refused(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("GYM_DIR", str(tmp_path))
     with pytest.raises(SystemExit, match="does not exist"):
         gym_score.score_answers("100K", "agent", tmp_path)
