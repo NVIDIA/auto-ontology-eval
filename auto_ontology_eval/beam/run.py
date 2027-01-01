@@ -14,7 +14,7 @@ Three steps, each writing a file the next one reads:
     to remember to pass.
 
 ``answer_questions``
-    Hands each question to the agent. Writes ``<tag>_answers.jsonl``: the
+    Runs one selected arm. Writes ``<tag>_answers.jsonl``: the
     question, the answer, and the trajectory that produced it. No scoring.
 
 ``judge_answers``
@@ -48,17 +48,31 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
 from langchain_core.callbacks import get_usage_metadata_callback
 
-from .endpoint import make_ask, resolve_judge_model
-from . import judge as instrument
+from auto_ontology_eval.ingestion.conversation_ingest import EVAL_USER
+
+from .arms import (
+    AO_HYBRID,
+    BEAM_ARMS,
+    DIRECT_SEARCH,
+    FULL_CONTEXT,
+    TURNS_ONLY,
+    require_turns_only,
+)
+from .prompts import full_context_messages, transcript_text
+from .gym_score import (
+    DEFAULT_JUDGE_MODEL,
+    ability_means,
+    mean,
+    overall,
+    score_answers,
+)
 from .reference import best, column
-from .scoring import ORDERING_ABILITY, ability_means, mean, overall
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +91,7 @@ RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "beam"
 #: There is only one, which is exactly why it is still written down: a result
 #: file that does not say how it was judged cannot be read years later, and
 #: this repository has already scored BEAM two different ways.
-JUDGE_PROMPT = "beam"
+JUDGE_PROMPT = "gym:beam_upstream"
 
 
 def scope_for(scale: str, conversation_id: str) -> str:
@@ -307,25 +321,33 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
     )
     from auto_ontology.retrieval.text_to_sql.state import AgentRequest
 
-    from auto_ontology_eval.ingestion.conversation_ingest import EVAL_USER
-
     answer = get_agent_response_with_state(
         AgentRequest(
-            # Memory is read only for the asking user; the ingest wrote every
-            # transcript as this one's.
-            user_id=EVAL_USER,
             question=question,
             calculation=False,
             information=False,
             conversation=True,
-            # The agent takes the database it works on from here, and it is
-            # what scopes the conversation search.
-            path_state={"target_db": scope},
+            # Only a top-level target marks this database as explicitly chosen.
+            # A target in path_state alone leaves all of EVAL_USER's uploads searchable.
+            target_db=scope,
+            user_id=EVAL_USER,
             connectors=[],
             prediction=False,
         )
     )
     path_state = answer.get("path_state") or {}
+    # AO can return a normal-looking answer after a failed model call,
+    # wrapped node failure, or interrupted pipeline. Keep genuine agent
+    # outcomes (including no_submission) but fail the run on these errors.
+    if (
+        path_state.get("react_end_reason") == "model_error"
+        or path_state.get("error")
+        or (
+            "final_response" not in path_state
+            and str(answer.get("response")).startswith("Agent failed: ")
+        )
+    ):
+        raise RuntimeError("BEAM agent execution failed")
     return (answer.get("response") or "").strip(), path_state.get(
         "react_trajectory"
     ) or []
@@ -337,7 +359,10 @@ _TURN_CONVERSATION = re.compile(r'<turn\b[^>]*\bconversation="([^"]*)"')
 
 
 def require_own_conversation(
-    trajectory: Sequence[dict[str, Any]], conversation_id: str
+    trajectory: Sequence[dict[str, Any]],
+    conversation_id: str,
+    *,
+    scope: str | None = None,
 ) -> None:
     """Fail if the agent saw a turn from any transcript but *conversation_id*.
 
@@ -352,7 +377,12 @@ def require_own_conversation(
         if step.get("role") == "tool"
         for found in _TURN_CONVERSATION.findall(str(step.get("content") or ""))
     }
-    foreign = sorted(seen - {conversation_id})
+    # AO can qualify a transcript with its memory scope. Only accept the exact
+    # scope searched: a suffix match would let a different upload pass.
+    allowed = {conversation_id}
+    if scope:
+        allowed.add(f"{scope}/{conversation_id}")
+    foreign = sorted(seen - allowed)
     if foreign:
         raise RuntimeError(
             f"the agent answering a question about conversation "
@@ -422,9 +452,38 @@ def _run_concurrently(
     return results, time.monotonic() - started
 
 
+_DIRECT_OUTPUT_TOKENS = 8192
+
+
+def _direct_reader(model: str):
+    from auto_ontology.utils.model_config import resolve
+    from langchain_openai import ChatOpenAI
+    from pydantic import SecretStr
+
+    return ChatOpenAI(
+        model=model,
+        base_url=resolve("REASONING", "ENDPOINT"),
+        api_key=SecretStr(resolve("REASONING", "API_KEY")),
+        max_tokens=_DIRECT_OUTPUT_TOKENS,
+        max_retries=0,
+    )
+
+
+def _require_transcript(scope: str, cid: str) -> None:
+    from auto_ontology.conversations.store import owned_transcripts, turn_count
+
+    if owned_transcripts(EVAL_USER, scope) != {(scope, cid)} or not turn_count(
+        scope, owner=EVAL_USER
+    ):
+        raise RuntimeError(
+            f"Expected exactly one nonempty eval transcript in {scope}; re-ingest"
+        )
+
+
 def answer_questions(
     *,
     scale: str,
+    beam_arm: str = AO_HYBRID,
     ids: Sequence[str] | None = None,
     workers: int = 4,
     tag: str = "agent",
@@ -432,19 +491,15 @@ def answer_questions(
     results_dir: Path = RESULTS_DIR,
     abilities: Sequence[str] | None = None,
 ) -> int:
-    """Answer every question with the agent, without scoring.
+    """Answer every question with one arm, without scoring.
 
     Returns the answers written. The rubric is carried into the output so the
     judging step needs nothing but this file -- a scored result should be
     reproducible from one artifact, not from one artifact plus whatever
     ``questions.csv`` happens to say later.
-
-    One arm, deliberately. A one-shot similarity search read by a single
-    reader is precisely BEAM's RAG baseline, and they published it for four
-    readers; re-running a weaker version of a number they already measured
-    would only invite quoting ours in its place. So the baseline column stays
-    theirs, and this answers with the system under test.
     """
+    if beam_arm not in BEAM_ARMS:
+        raise ValueError(f"Unknown beam_arm: {beam_arm}")
     rows = load_questions(scale, ids)
     if abilities is not None:
         wanted = set(abilities)
@@ -454,30 +509,68 @@ def answer_questions(
     if not rows:
         raise SystemExit(f"No questions selected for scale {scale}")
 
-    # What actually governed this run. The agent is its own reader and does
-    # its own searching, so its budget is the only thing here worth recording
-    # -- and it comes from the environment the whole library shares rather
-    # than from an argument, which is why it is read rather than passed.
-    applied: dict[str, Any] = agent_limits()
+    applied: dict[str, Any] = {"beam_arm": beam_arm}
+    reader = None
+    cids = {row["conversation_id"] for row in rows}
+    if beam_arm == FULL_CONTEXT:
+        from auto_ontology.utils.model_config import resolve
+
+        applied["reader_model"] = resolve("REASONING", "MODEL")
+        applied["max_output_tokens"] = _DIRECT_OUTPUT_TOKENS
+        reader = _direct_reader(applied["reader_model"])
+    else:
+        if beam_arm == TURNS_ONLY:
+            require_turns_only()
+            applied.update(DIRECT_SEARCH)
+        for cid in cids:
+            _require_transcript(scope_for(scale, cid), cid)
+        applied.update(agent_limits())
     _write_plan(scale, tag, results_dir, rows)
     logger.info(
         "Answering %d question(s) over %d conversation(s): workers=%d %s",
         len(rows),
-        len({r["conversation_id"] for r in rows}),
+        len(cids),
         workers,
         " ".join(f"{k}={v}" for k, v in applied.items()),
     )
 
     def work(row: dict[str, Any]) -> dict[str, Any]:
-        scope = scope_for(scale, row["conversation_id"])
+        cid = row["conversation_id"]
         started = time.monotonic()
         # Entered inside the worker, because the handler travels on a
         # contextvar and a ThreadPoolExecutor thread does not inherit one
         # entered outside. Verified to capture the agent's whole loop,
         # several frames down in the library.
+        direct_usage = None
         with get_usage_metadata_callback() as usage:
-            response, trajectory = agent_answer(row["question"], scope)
-            require_own_conversation(trajectory, row["conversation_id"])
+            if reader is not None:
+                if not cid.isdecimal():
+                    raise ValueError("Expected numeric BEAM transcript id")
+                path = DATA_DIR / scale / "conversations" / f"{cid}.json"
+                messages = full_context_messages(
+                    transcript_text(path, cid), row["question"]
+                )
+                reply = reader.invoke(messages)
+                if reply.response_metadata.get("finish_reason") != "stop":
+                    raise RuntimeError("Incomplete full-context response")
+                direct_usage = reply.usage_metadata
+                response = reply.text.strip()
+                trajectory = []
+            else:
+                scope = scope_for(scale, cid)
+                response, trajectory = agent_answer(row["question"], scope)
+                require_own_conversation(trajectory, cid, scope=scope)
+                if beam_arm == TURNS_ONLY and any(
+                    "<conversation_note>" in str(step.get("content"))
+                    for step in trajectory
+                    if step.get("role") == "tool"
+                ):
+                    raise RuntimeError("Semantic note in turns-only retrieval")
+        totals = usage.usage_metadata
+        if direct_usage and not totals:
+            # Some compatible endpoints supply counts but omit the model name
+            # required by LangChain's callback to attribute them.
+            totals = {applied["reader_model"]: direct_usage}
         return {
             "conversation_id": row["conversation_id"],
             "ability": row["ability"],
@@ -493,7 +586,7 @@ def answer_questions(
             # with four times the tokens is visible here as a different trade
             # from the same score bought with one call -- which the score
             # alone cannot tell apart.
-            **token_counts(usage.usage_metadata),
+            **token_counts(totals),
             # The only record of what was looked at. The agent decides its own
             # searches, so unlike a fixed retrieval there is nothing settled
             # before the question is seen that could be written down instead.
@@ -505,6 +598,8 @@ def answer_questions(
         rows, work, out=out, workers=workers, verb="answered"
     )
 
+    if beam_arm == TURNS_ONLY:
+        require_turns_only()  # Also fail if a concurrent build populated the catalog.
     blank = sum(1 for r in results if not r["response"].strip())
     logger.info("Wrote %d answer(s) in %.0fs -> %s", len(results), seconds, out)
     if blank:
@@ -528,7 +623,9 @@ def load_answers(
             "--skip-ingest --skip-semantic"
         )
     with path.open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+        rows = [json.loads(line) for line in handle if line.strip()]
+    _answer_settings(rows)
+    return rows
 
 
 def question_key(row: dict[str, Any]) -> str:
@@ -568,58 +665,20 @@ def _require_one_question_set(
 
 
 def _answer_settings(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """What the agent answered under, for the summary.
-
-    A list rather than a value per key, because a mixed answers file is a real
-    possibility -- appending a re-run of a few questions under a larger tool
-    budget is the obvious way to patch a partial run, and a summary claiming
-    the whole file used one setting would hide that. Older files predate these
-    keys and report ``unrecorded``.
-    """
-    settings: dict[str, Any] = {}
-    for key in (
-        "react_max_conversation_observation_chars",
-        "react_max_observation_chars",
-        "react_max_tool_calls",
-        "reader_model",
-        "reader_model_non_reasoning",
-    ):
-        seen = sorted({str(r.get(key, "unrecorded")) for r in rows})
-        settings[key] = seen[0] if len(seen) == 1 else seen
+    """Never label legacy or mixed rows with the first answer's identity."""
+    if not rows:
+        raise ValueError("Empty BEAM answer set")
+    for row in rows:
+        if row.get("beam_arm") not in BEAM_ARMS:
+            raise ValueError("Missing or invalid beam_arm in BEAM answers")
+        model = row.get("reader_model")
+        if not isinstance(model, str) or not model.strip() or model == "unrecorded":
+            raise ValueError("Missing or invalid reader_model in BEAM answers")
+    settings = {key: rows[0][key] for key in _ANSWER_FIELDS if key in rows[0]}
+    for key in _ANSWER_FIELDS:
+        if any(row.get(key) != settings.get(key) for row in rows):
+            raise ValueError(f"Mixed {key} in BEAM answers")
     return settings
-
-
-def _ordering_metric(
-    results: Sequence[dict[str, Any]],
-    scored: Sequence[tuple[str, str, float]],
-) -> dict[str, Any]:
-    """Event ordering by the paper's metric, and the overall it would produce.
-
-    Upstream computes both numbers for this ability and publishes the tau; we
-    score the nuggets and publish that. Rather than argue which is right, both
-    are reported, and a reader comparing against a given table can pick the one
-    that table was built with.
-
-    Returns nothing at all when the run had no event-ordering question, so a
-    partial run cannot show a paper-metric overall that no tau went into.
-    """
-    taus = [
-        r["ordering"]["tau_norm"]
-        for r in results
-        if r.get("ordering") and "tau_norm" in r["ordering"]
-    ]
-    if not taus:
-        return {}
-
-    tau_mean = mean(taus)
-    swapped = [
-        (conversation_id, ability, tau_mean if ability == ORDERING_ABILITY else score)
-        for conversation_id, ability, score in scored
-    ]
-    return {
-        "event_ordering_tau_norm": tau_mean,
-        "overall_paper_metric": overall(swapped),
-    }
 
 
 def judge_answers(
@@ -627,11 +686,17 @@ def judge_answers(
     scale: str,
     tag: str = "agent",
     judge_model: str | None = None,
-    workers: int = 4,
-    limit: int | None = None,
     results_dir: Path = RESULTS_DIR,
 ) -> dict[str, Any]:
-    """Score an answers file. Returns the summary.
+    """Score an answers file with NeMo Gym's BEAM judge. Returns the summary.
+
+    The judging is Gym's (:mod:`.gym_score`); this adds what a result file needs
+    beyond a score -- which questions, which graphs, which answer settings.
+
+    ``overall`` is BEAM's published metric: the mean of the ten ability means,
+    with event ordering scored by ``tau_norm`` and the other nine by the mean of
+    their rubric items. ``overall_nugget_mean`` scores event ordering by its
+    rubric items too, which is how earlier runs of this repository reported it.
 
     The summary lands only at the end, unlike the per-question rows. A partial
     summary read as a score is worse than no summary: the headline number gives
@@ -639,46 +704,43 @@ def judge_answers(
     its questions actually ran.
     """
     rows = load_answers(scale, tag, results_dir)
-    if limit is not None:
-        rows = rows[:limit]
+    settings = _answer_settings(rows)
+    model = judge_model or DEFAULT_JUDGE_MODEL
+    logger.info("Judging %d answer(s) with NeMo Gym's BEAM judge, %s", len(rows), model)
 
-    model = resolve_judge_model(judge_model, instrument.DEFAULT_JUDGE_MODEL)
-    ask = make_ask(model=model)
-    logger.info(
-        "Judging %d answer(s) with %s, workers=%d",
-        len(rows),
-        model,
-        workers,
-    )
+    started = time.monotonic()
+    results = score_answers(scale, tag, results_dir, judge_model=model)
+    seconds = time.monotonic() - started
 
-    def work(row: dict[str, Any]) -> dict[str, Any]:
-        started = time.monotonic()
-        result = instrument.score_question(
-            conversation_id=row["conversation_id"],
-            ability=row["ability"],
-            question=row["question"],
-            response=row["response"],
-            rubric=row["rubric"],
-            ask=ask,
-        )
-        return {
-            **{k: v for k, v in asdict(result).items() if k != "verdicts"},
-            "question_index": row["question_index"],
-            "difficulty": row["difficulty"],
-            "verdicts": [asdict(v) for v in result.verdicts],
-            # On every row, so a verdict read back later can be checked against
-            # the judge it is being compared as.
-            "judge_prompt": JUDGE_PROMPT,
-            "judge_model": model,
-            "seconds": round(time.monotonic() - started, 1),
-        }
-
+    by_key = {
+        (str(r["conversation_id"]), r["ability"], int(r["question_index"])): r
+        for r in rows
+    }
     out_dir = results_dir / scale
-    results, seconds = _run_concurrently(
-        rows, work, out=out_dir / f"{tag}.jsonl", workers=workers, verb="judged"
-    )
+    with (out_dir / f"{tag}.jsonl").open("w", encoding="utf-8") as handle:
+        for result in results:
+            answer = by_key[
+                (result["conversation_id"], result["ability"], result["question_index"])
+            ]
+            handle.write(
+                json.dumps(
+                    {
+                        **result,
+                        "beam_arm": settings["beam_arm"],
+                        "reader_model": settings["reader_model"],
+                        "question": answer["question"],
+                        "response": answer["response"],
+                        "difficulty": answer["difficulty"],
+                        "judge_prompt": JUDGE_PROMPT,
+                        "judge_model": model,
+                    }
+                )
+                + "\n"
+            )
 
     scored = [(r["conversation_id"], r["ability"], r["score"]) for r in results]
+    nuggets = [(r["conversation_id"], r["ability"], r["nugget_mean"]) for r in results]
+    taus = [r["ordering"]["tau_norm"] for r in results if r.get("ordering")]
     summary = {
         "scale": scale,
         "tag": tag,
@@ -693,31 +755,26 @@ def judge_answers(
         # Read off the answers rather than taken as an argument: judging does
         # not choose the budget the answers were produced under, and a summary
         # naming one they were not produced by is worse than naming none.
-        **_answer_settings(rows),
+        **settings,
         "judge_model": model,
         "judge_prompt": JUDGE_PROMPT,
-        "judge_errors": sum(
-            1
-            for r in results
-            for v in r["verdicts"]
-            if str(v["reason"]).startswith("ERROR:")
-        ),
+        # A reply Gym could not read as a score counts as 0 for that rubric
+        # item; a failed call masks the question and fails the run instead.
+        "judge_errors": sum(r["n_judge_parse_failed"] for r in results),
         # How each scored conversation's graph was built. On the summary and
         # not in a note somewhere, because the settings change what the agent
         # can retrieve, and two runs built differently are not two runs.
-        "graphs": _graph_provenance(
-            sorted({r["conversation_id"] for r in results}, key=int), scale
+        "graphs": (
+            _graph_provenance(
+                sorted({r["conversation_id"] for r in results}, key=int), scale
+            )
+            if settings["beam_arm"] == AO_HYBRID
+            else {}
         ),
         "ability_means": ability_means(scored),
         "overall": overall(scored),
-        # Event ordering twice over, because the field disagrees about how to
-        # score it and the two answers are 40-odd points apart. ``overall``
-        # above scores it by nuggets, like the other nine abilities and like
-        # every published vendor result. These two carry the paper's own
-        # choice, ``tau_norm``, which is what its printed averages contain --
-        # so ``overall_paper_metric`` is the only figure here that can be read
-        # against LIGHT's 0.358, and the only one that should be.
-        **_ordering_metric(results, scored),
+        "overall_nugget_mean": overall(nuggets),
+        **({"event_ordering_tau_norm": mean(taus)} if taus else {}),
         "seconds": round(seconds, 1),
     }
     (out_dir / f"{tag}_summary.json").write_text(json.dumps(summary, indent=2))
@@ -815,12 +872,9 @@ def _report(summary: dict[str, Any]) -> None:
             logger.info("  %-26s %6.3f", ability, means[ability])
 
     logger.info("%s", "-" * 58)
-    # Gapped against the paper-metric overall, not the headline. The paper's
-    # columns score event ordering by tau, so the headline -- which scores it
-    # by nuggets, for parity with the vendors -- is some 4 points higher for
-    # reasons that have nothing to do with the run. Subtracting it from 0.358
-    # would be the very comparison this module warns about everywhere else.
-    ours = summary.get("overall_paper_metric", summary["overall"])
+    # ``overall`` is the paper's own metric -- event ordering by tau -- so it is
+    # the figure that can be read against LIGHT's 0.358.
+    ours = summary["overall"]
     for method, label in (("rag", "BEAM RAG baseline"), ("light", "BEAM LIGHT")):
         who, score = best(method)
         logger.info(
@@ -830,13 +884,13 @@ def _report(summary: dict[str, Any]) -> None:
             ours - score,
             who,
         )
-    logger.info("  %-26s %6.3f", "OVERALL (nuggets)", summary["overall"])
-    if "overall_paper_metric" in summary:
+    logger.info("  %-26s %6.3f", "OVERALL", summary["overall"])
+    if "overall_nugget_mean" in summary:
         logger.info(
-            "  %-26s %6.3f   (event ordering by tau %.3f)",
-            "OVERALL (paper metric)",
-            summary["overall_paper_metric"],
-            summary["event_ordering_tau_norm"],
+            "  %-26s %6.3f   (event ordering by its nuggets, not tau %.3f)",
+            "OVERALL (nugget mean)",
+            summary["overall_nugget_mean"],
+            summary.get("event_ordering_tau_norm", float("nan")),
         )
     if len(means) < 10:
         logger.warning(
@@ -859,6 +913,7 @@ def run_rounds(
     scale: str,
     rounds: int,
     tag: str,
+    beam_arm: str = AO_HYBRID,
     ids: Sequence[str] | None = None,
     judge_model: str | None = None,
     workers: int = 4,
@@ -886,6 +941,7 @@ def run_rounds(
         logger.info("Round %d of %d (%s)", index, rounds, round_tag)
         logger.info("%s", "=" * 62)
         answered = answer_questions(
+            beam_arm=beam_arm,
             scale=scale,
             ids=ids,
             workers=workers,
@@ -898,12 +954,14 @@ def run_rounds(
                 scale=scale,
                 tag=round_tag,
                 judge_model=judge_model,
-                workers=workers,
                 results_dir=results_dir,
             )
         )
         per_round[-1]["answered"] = answered
 
+    settings = _answer_settings(per_round)
+    if settings["beam_arm"] != beam_arm:
+        raise ValueError("Scored beam_arm differs from requested arm")
     expected = load_questions(scale, ids)
     if limit is not None:
         expected = expected[:limit]
@@ -918,10 +976,13 @@ def run_rounds(
         "round_tags": [f"{tag}_r{i}" for i in range(1, rounds + 1)],
         "round_overalls": [round(v, 4) for v in overalls],
         "questions_failed": sum(s["questions_failed"] for s in per_round),
-        **{k: v for k, v in per_round[0].items() if k in _PINNED},
+        **settings,
+        "conversations": per_round[0]["conversations"],
+        "graphs": per_round[0]["graphs"],
         "judge_model": per_round[0]["judge_model"],
         "judge_prompt": per_round[0]["judge_prompt"],
         "judge_errors": sum(s["judge_errors"] for s in per_round),
+        "overall_nugget_mean": mean([s["overall_nugget_mean"] for s in per_round]),
         "ability_means": {
             a: mean(
                 [s["ability_means"][a] for s in per_round if a in s["ability_means"]]
@@ -953,15 +1014,14 @@ def run_rounds(
 
 
 #: Settings carried from a round's summary into the pooled one unchanged.
-_PINNED = (
+_ANSWER_FIELDS = (
+    "beam_arm",
+    "top_k",
+    "widen",
+    "max_output_tokens",
     "react_max_conversation_observation_chars",
     "react_max_observation_chars",
     "react_max_tool_calls",
     "reader_model",
     "reader_model_non_reasoning",
-    "conversations",
-    # Every round reads the same graphs -- a rebuild between rounds would
-    # already have failed the question-set check -- so the first round's
-    # record describes the pooled number too.
-    "graphs",
 )

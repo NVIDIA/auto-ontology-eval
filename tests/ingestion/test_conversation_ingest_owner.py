@@ -139,5 +139,9 @@ def test_beam_asks_as_the_user_its_transcripts_belong_to(
     monkeypatch.setitem(sys.modules, "auto_ontology.retrieval.text_to_sql.state", state)
 
     assert run.agent_answer("rate cap?", "beam_100K_2") == ("4,800", [])
-    assert asked[0]["user_id"] == conversation_ingest.EVAL_USER
-    assert asked[0]["path_state"] == {"target_db": "beam_100K_2"}
+    assert run.agent_answer("What changed?", "beam_100K_7") == ("4,800", [])
+    # Both transcripts have the same owner. Only the top-level target marks a
+    # database as explicitly chosen; path_state alone lets AO search both.
+    for request, scope in zip(asked, ["beam_100K_2", "beam_100K_7"], strict=True):
+        assert request["user_id"] == conversation_ingest.EVAL_USER
+        assert request["target_db"] == scope

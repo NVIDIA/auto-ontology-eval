@@ -5,20 +5,18 @@
 """How the BEAM paper ran BEAM, as settings rather than as prose.
 
 Their instrument: their judge prompt, the judge model their code hardcodes,
-and the single pass their table reports. We answer with the agent and score it
-their way, so the numbers land on the table they published -- twenty
+and the single pass their table reports. The judging is NeMo Gym's BEAM
+server (see ``gym_score``). We answer with the agent and score it their way, so the numbers land on the table they published -- twenty
 transcripts, four readers, three methods.
 
 The bar is **0.358**, which is what the paper's own method, LIGHT, reached at
 100K with its best reader. Their RAG baseline reached 0.323, so beating that
 alone says only that we beat naive retrieval.
 
-One metric is deliberately not theirs. A run's headline scores event ordering
-by its nuggets, as every published vendor result does, where the paper's table
-takes the rank correlation for that one ability. Both are computed on every
-run; the figure to set beside 0.358 is ``overall_paper_metric``, which is some
-four points below the headline for reasons that have nothing to do with the
-run. See ``judge.score_question``.
+A run's headline, ``overall``, is the paper's own metric: event ordering by its
+rank correlation, the other nine abilities by rubric nuggets. The nugget figure
+for all ten is kept as ``overall_nugget_mean``, which is some four points
+higher for reasons that have nothing to do with the run.
 
 Settings rather than flags, and that is the point of the type: while the
 instrument was spelled out in arguments, the defaults quietly combined the
@@ -31,7 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .judge import DEFAULT_JUDGE_MODEL
+from .gym_score import DEFAULT_JUDGE_MODEL
 
 __all__ = ["BEAM", "PublishedSetup"]
 
