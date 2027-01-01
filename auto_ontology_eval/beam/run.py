@@ -318,9 +318,9 @@ def agent_answer(question: str, scope: str) -> tuple[str, list[dict[str, Any]]]:
             calculation=False,
             information=False,
             conversation=True,
-            # The agent takes the database it works on from here, and it is
-            # what scopes the conversation search.
-            path_state={"target_db": scope},
+            # Only a top-level target marks this database as explicitly chosen.
+            # A target in path_state alone leaves all of EVAL_USER's uploads searchable.
+            target_db=scope,
             connectors=[],
             prediction=False,
         )
@@ -337,7 +337,10 @@ _TURN_CONVERSATION = re.compile(r'<turn\b[^>]*\bconversation="([^"]*)"')
 
 
 def require_own_conversation(
-    trajectory: Sequence[dict[str, Any]], conversation_id: str
+    trajectory: Sequence[dict[str, Any]],
+    conversation_id: str,
+    *,
+    scope: str | None = None,
 ) -> None:
     """Fail if the agent saw a turn from any transcript but *conversation_id*.
 
@@ -352,7 +355,12 @@ def require_own_conversation(
         if step.get("role") == "tool"
         for found in _TURN_CONVERSATION.findall(str(step.get("content") or ""))
     }
-    foreign = sorted(seen - {conversation_id})
+    # AO can qualify a transcript with its memory scope. Only accept the exact
+    # scope searched: a suffix match would let a different upload pass.
+    allowed = {conversation_id}
+    if scope:
+        allowed.add(f"{scope}/{conversation_id}")
+    foreign = sorted(seen - allowed)
     if foreign:
         raise RuntimeError(
             f"the agent answering a question about conversation "
@@ -477,7 +485,7 @@ def answer_questions(
         # several frames down in the library.
         with get_usage_metadata_callback() as usage:
             response, trajectory = agent_answer(row["question"], scope)
-            require_own_conversation(trajectory, row["conversation_id"])
+            require_own_conversation(trajectory, row["conversation_id"], scope=scope)
         return {
             "conversation_id": row["conversation_id"],
             "ability": row["ability"],
